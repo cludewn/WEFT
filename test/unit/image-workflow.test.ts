@@ -40,7 +40,7 @@ function resolvePython3(searchPath?: string): string {
 }
 
 describe("image release validation", () => {
-  function check(overrides: Record<string, string> = {}, version = "1.0.0") {
+  function check(overrides: Record<string, string> = {}, version = "1.0.0", tag = "v1.0.0") {
     const { directory, bin, path } = fixture();
     writeFileSync(join(directory, "package.json"), JSON.stringify({ version }));
     const output = join(directory, "output");
@@ -55,7 +55,7 @@ set -eu
 printf '%s\\n' "$*" >> "$GIT_CALLS"
 case "$*" in
   'rev-parse HEAD') echo "$HEAD_SHA" ;;
-  'rev-parse --verify refs/tags/v1.0.0^{commit}')
+  'rev-parse --verify refs/tags/${tag}^{commit}')
     test "$TAG_EXISTS" = true
     echo "$TAG_SHA" ;;
   "merge-base --is-ancestor $HEAD_SHA refs/remotes/origin/main") test "$ON_MAIN" = true ;;
@@ -71,9 +71,9 @@ esac
         PATH: path,
         GITHUB_EVENT_NAME: "release",
         GITHUB_REPOSITORY: "cludewn/WEFT",
-        GITHUB_REF: "refs/tags/v1.0.0",
+        GITHUB_REF: `refs/tags/${tag}`,
         GITHUB_SHA: sha,
-        RELEASE_TAG: "v1.0.0",
+        RELEASE_TAG: tag,
         GITHUB_OUTPUT: output,
         GIT_CALLS: calls,
         HEAD_SHA: sha,
@@ -87,12 +87,24 @@ esac
     return { result, output: readFileSync(output, "utf8"), calls: readFileSync(calls, "utf8") };
   }
 
-  it("accepts the matching stable tag only after checking the event commit and main ancestry", () => {
-    const { result, output, calls } = check();
-    expect(result.status, result.stderr).toBe(0);
-    expect(output).toBe("tag=v1.0.0\n");
-    expect(calls).toContain("rev-parse --verify refs/tags/v1.0.0^{commit}");
-    expect(calls).toContain(`merge-base --is-ancestor ${sha} refs/remotes/origin/main`);
+  it.each(["1.0.0", "0.1.0"])(
+    "accepts the matching tag for %s after checking the event commit and main ancestry",
+    (version) => {
+      const tag = `v${version}`;
+      const { result, output, calls } = check({}, version, tag);
+      expect(result.status, result.stderr).toBe(0);
+      expect(output).toBe(`tag=${tag}\n`);
+      expect(calls).toContain(`rev-parse --verify refs/tags/${tag}^{commit}`);
+      expect(calls).toContain(`merge-base --is-ancestor ${sha} refs/remotes/origin/main`);
+    },
+  );
+
+  it("rejects v0.9.0 even when the tag, ref, and package version match", () => {
+    const { result, output, calls } = check({}, "0.9.0", "v0.9.0");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("other than v0.9.0");
+    expect(output).toBe("");
+    expect(calls).toBe("");
   });
 
   it.each([
@@ -101,7 +113,6 @@ esac
     { GITHUB_REPOSITORY: "fork/WEFT" },
     { GITHUB_REF: "refs/heads/main" },
     { RELEASE_TAG: "" },
-    { RELEASE_TAG: "v0.9.0" },
     { RELEASE_TAG: "1.0.0" },
     { RELEASE_TAG: "v01.0.0" },
     { RELEASE_TAG: "v1.0" },
@@ -498,6 +509,7 @@ describe("container workflow publication boundary", () => {
     }
     expect(publication).toContain("artifact-ids: ${{ needs.verify.outputs.artifact-id }}");
     expect(publication).toContain("sha256sum --check --status");
+    expect(publication).toContain('test "$IMAGE_TAG" != v0.9.0');
     expect(publication).toContain(
       'test "$(docker image inspect --format \'{{.Id}}\' weft:validated)" = "$IMAGE_ID"',
     );
