@@ -10,27 +10,31 @@ The `Container image` workflow builds the existing production Dockerfile for PRs
 PR jobs have only `contents: read`, never authenticate to GHCR, and never upload a release image.
 Ordinary branch pushes and tag pushes do not start this workflow.
 
-Publication starts only on `release: published` in `cludewn/WEFT`. Publishing a stable GitHub Release
-is the maintainer's approval to distribute that tag. Drafts and prereleases cannot publish images.
+Publication starts only on `release: published` in `cludewn/WEFT`. Publishing a regular GitHub
+Release is the maintainer's approval to distribute that tag. Drafts and GitHub pre-releases cannot
+publish images. A regular `0.x.y` Release is eligible for image publication. The GitHub Release type
+is independent of API stability under [Semantic Versioning](https://semver.org/), where major
+version zero denotes initial development.
+
 There is no additional environment approval gate. Before approving a release:
 
 - Merge and review the workflow, including the independent CodeRabbit PR review required by
   Issue #163. Require passing repository CI, including PostgreSQL integration tests.
 - Ensure the release commit includes the workflow and is already reachable from `main`.
-- Use a stable `vX.Y.Z` tag with no leading zeroes. It must exactly equal `v` plus that commit's
-  `package.json` version. The event SHA, checked-out commit, and resolved tag must agree.
+- Use a `vX.Y.Z` tag with no leading zeroes, pre-release suffix, or build metadata. It must exactly
+  equal `v` plus that commit's `package.json` version. The event SHA, checked-out commit, and resolved
+  tag must agree.
 - Do not reuse or move published release tags. Protect release tags and restrict Release publishing
   to trusted maintainers through repository rules and permissions.
 - Verify Actions are allowed to publish packages. A pre-existing GHCR package may need its Actions
   repository access configured. Do not add a personal access token to work around missing access.
 
-`v0.9.0` is explicitly rejected, including if its existing Release is republished. There is no
-retroactive publication, version bump, new release, or `latest` alias in this change. The only
-registry tag written by a successful release run is its exact version, for example `:vX.Y.Z`.
+The workflow explicitly rejects `v0.9.0`. A successful release run writes only its exact version
+tag, such as `:vX.Y.Z`.
 
 The Release event was chosen over tag push because tag creation alone need not mean approval to
 distribute an image. GitHub's `published` event also handles publication from a saved draft;
-the workflow separately excludes prereleases. Tag-push workflows can publish too early and do
+the workflow separately excludes pre-releases. Tag-push workflows can publish too early and do
 not receive an event when more than three tags are pushed at once. See GitHub's
 [event semantics](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release).
 

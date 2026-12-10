@@ -2,8 +2,8 @@
 
 Issue #127 maintains canonical user documentation in `docs/wiki/`. English is canonical; Japanese
 must give equivalent practical instructions. The GitHub Wiki is a one-way publication target.
-Edit repository sources through review, never the published pages. This documentation describes
-the unreleased development MVP, not a production-ready release.
+Edit repository sources through review, never the published pages. The Wiki describes WEFT's
+development version.
 
 ## Maintainer setup and acceptance boundary
 
