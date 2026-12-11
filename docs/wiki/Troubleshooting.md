@@ -253,6 +253,10 @@ Correct an identified destination or permission problem, then observe a later ac
 
 ## Startup, migration or readiness fails
 
+A manually started app does not complete a pending deployment. [Verify and finish recovery](Operations#return-to-routine-operations) before using ordinary Compose startup commands.
+
+For a failed `deploy.sh setup` or `deploy.sh update`, keep the reported stage and image ID and follow the [deployment recovery steps](Operations#recover-a-failed-deployment).
+
 **Possible causes:** invalid private configuration, unavailable PostgreSQL/Discord, incomplete migrations, or a startup step failing.
 
 **Check:** inspect the startup-step log, DB reachability, Discord connectivity and private settings without printing credentials. Compare liveness and readiness using [Operations](Operations#observe-health-and-logs).

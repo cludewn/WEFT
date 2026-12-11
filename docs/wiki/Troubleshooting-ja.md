@@ -259,6 +259,10 @@ Discord通知がないだけでは、操作失敗やDB内の監査記録の不�
 
 ## 起動・マイグレーション・readinessが失敗する
 
+手動起動だけでは保留中のデプロイは完了しません。通常のCompose起動コマンドを実行する前に[復旧を確認して確定](Operations-ja#return-to-routine-operations)してください。
+
+`deploy.sh setup`または`deploy.sh update`が失敗したら、表示された段階とイメージIDを控え、[デプロイの復旧手順](Operations-ja#recover-a-failed-deployment)に従ってください。
+
 **考えられる原因:** 非公開設定の不正、PostgreSQL・Discordの停止、未完了のマイグレーション、起動ステップの失敗です。
 
 **確認:** 認証情報を出さず、起動ステップのログ、DB到達性、Discord接続、非公開設定を確認します。[運用](Operations-ja#observe-health-and-logs)でlivenessとreadinessを比較します。

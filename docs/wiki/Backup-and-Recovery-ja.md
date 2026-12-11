@@ -8,6 +8,8 @@
 
 ## 手順を選ぶ
 
+通常の更新では[`deploy.sh update`](Operations-ja#upgrade-in-order)が非公開の`weft-backups/`にアーカイブ、目次、取得元と更新先の情報を作成します。検証済みのバックアップを保護された保管先に移してください。単独でのバックアップや復旧時は以下の手動手順を使います。
+
 | 目的                           | 進め方                                                                                                                                              |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 更新せずバックアップを取得する | アプリの停止確認→[取得と確認](#create-and-inspect-a-backup)→[同じ版で再起動](#continue-after-backup)                                                |
@@ -148,11 +150,13 @@ SQL
 DB確認が成功した後、対象版のマイグレーションを1プロセスだけ実行します。
 
 ```sh
-docker compose run --rm app node dist/migrate.js
+docker compose run --rm --no-deps app node dist/migrate.js
 ```
 
-正常終了を確認してください。同じ版なら変更なし、新しい対象版ならコミット済みのマイグレーションを適用する場合があります。その後、DB確認を再実行します。ここまで成功した後だけアプリを起動し、[readiness](Installation-and-Setup-ja#verify-the-first-run)、起動時復旧、現在のDiscord状態を調べます。
+正常終了を確認してください。同じ版なら変更なし、新しい対象版ならコミット済みのマイグレーションを適用する場合があります。その後、DB確認を再実行します。ここまで成功した後だけ[再起動を制御した手動起動](Operations-ja#when-manual-creation-is-necessary)を行い、[readiness](Installation-and-Setup-ja#verify-the-first-run)、起動時復旧、現在のDiscord状態を調べます。
 readinessだけでは、復元した予約・記録が実際のDiscord上の状態と一致することは確認できません。
+
+手動復元後は、通常のCompose操作に戻る前に[復旧を確定し、検証済みイメージを固定](Operations-ja#return-to-routine-operations)します。保留中の操作がある場合は元のバックアップを保持し、元のデプロイコマンドで復旧を完了します。
 
 <a id="private-storage-and-restore-drills"></a>
 
@@ -186,6 +190,8 @@ docker compose --project-name weft-restore-drill-20261023 --env-file /absolute/p
 ```
 
 訓練とリンク先の手順で使う**すべて**の`docker compose`を、この指定を含む呼び出しに置き換えます。このページ前半のマイグレーション・取得・復元の実行例と、訓練後の削除も同様です。通常のチェックアウトで、指定なしのコマンドへ戻らないでください。詳細はDockerの[プロジェクト名の指定](https://docs.docker.com/compose/how-tos/project-name/)と[変数の優先順位](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)を参照してください。
+
+標準構成では、訓練に使うリリースのイメージをマイグレーション前に取得・確認します。ソースからビルドする場合は、同じ呼び出しに`-f /absolute/path/to/WEFT/compose.build.yaml`を加え、マイグレーション前に`build app`を一度実行します。訓練から後片付けまで同じ指定を使ってください。
 
 ### 訓練を実行して結果を照合する
 

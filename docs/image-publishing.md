@@ -29,6 +29,8 @@ There is no additional environment approval gate. Before approving a release:
 - Verify Actions are allowed to publish packages. A pre-existing GHCR package may need its Actions
   repository access configured. Do not add a personal access token to work around missing access.
 
+The workflow also checks that the `WEFT_IMAGE` default in `compose.yaml` is `ghcr.io/cludewn/weft:v<package-version>`. Update the Compose default and `package.json` together for each release. Pull requests run the same check, plus a deployment test using a local runtime image, disposable PostgreSQL and Discord fixtures.
+
 The workflow explicitly rejects `v0.9.0`. A successful release run writes only its exact version
 tag, such as `:vX.Y.Z`.
 

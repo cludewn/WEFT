@@ -139,3 +139,9 @@ dist
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
+
+# Private deployment backups
+weft-backups/
+/compose.override.yaml
+/.weft-deploy.pending
+/.weft-deploy.tmp.*

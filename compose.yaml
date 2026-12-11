@@ -1,6 +1,7 @@
 services:
   postgres:
     image: postgres:18-bookworm
+    # deploy.sh sets the restart policy without changing a legacy container's Compose hash.
     environment:
       POSTGRES_DB: ${DATABASE_NAME:?DATABASE_NAME is required}
       POSTGRES_USER: ${DATABASE_USER:?DATABASE_USER is required}
@@ -16,9 +17,11 @@ services:
       - postgres-data:/var/lib/postgresql/
 
   app:
+    image: ${WEFT_IMAGE:-ghcr.io/cludewn/weft:v0.1.0}
+    # The deployment script pulls explicitly before it prepares or replaces this service.
+    pull_policy: never
+    restart: unless-stopped
     stop_grace_period: 45s
-    build:
-      context: .
     depends_on:
       postgres:
         condition: service_healthy

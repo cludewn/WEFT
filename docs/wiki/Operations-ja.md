@@ -75,40 +75,91 @@ docker compose stopの成功だけで正常終了とは判断できません。W
 
 ## 順序に従って更新する
 
-別のチェックアウトへ移る場合は、既存環境と同じComposeプロジェクト・非公開設定・PostgreSQLボリュームを選ぶことを確認してください。必要に応じて同じプロジェクト名と設定ファイルの指定を各Composeコマンドへ引き継ぎます。ディレクトリに基づく既定値では、別のプロジェクトを選ぶ場合があります。ビルド・マイグレーションの前に、次の読取専用確認を実施します。移行時と同じComposeプロジェクト・非公開設定ファイル・Composeファイルを選び、必要に応じて導入環境の`--project-name`・`--env-file`・`-f`指定をすべての呼び出しに付けてください。
+更新先のリリースノートを確認し、使用中のDiscord登録範囲をすべて確認します。元の導入ディレクトリ、非公開設定、Composeプロジェクト名、PostgreSQLボリュームを維持します。[リリースファイル取得手順](Installation-and-Setup-ja#prepare-the-checkout-and-configuration)のタグを更新先に替え、同じディレクトリの`compose.yaml`、`.env.example`、`deploy.sh`を更新します。既存の`.env`は維持してください。独自のプロジェクト名や設定ファイルを使う場合は、毎回同じ`--project-name NAME`と`--env-file FILE`を指定します。
 
 ```sh
-docker compose ps -a app
-docker compose ps postgres
-docker compose exec -T postgres sh -c 'exec psql -X -v ON_ERROR_STOP=1 --no-password -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
-select current_database(), current_user;
-SQL
+bash deploy.sh update --global
 ```
 
-導入時の運用記録と照合し、既存のアプリ・PostgreSQLコンテナと公開ホストポートが対象環境のものであることを確認します。返されたDB名・ロールは、新しい移行用コンテナに指定するDB名・ユーザーと一致する必要があります。Dockerのコンテナ詳細画面で、PostgreSQLコンテナのComposeプロジェクトラベルと接続ボリュームも運用記録と照合してください。DB名の一致だけでは、別プロジェクトとの取り違えを防げません。正しい識別情報が不明、コマンドが失敗、または値が不一致の場合は、移行前に中止して原因を解決します。調査のために展開後の設定全体や認証情報を出力しないでください。
+Guild登録を利用するサーバーごとに`--guild ID`を指定し、Globalも使用している場合は`--global`を加えます。両範囲は独立しており、スクリプトで既存の登録範囲は推定できません。どの使用中の範囲にもコマンド変更が不要と確認できた場合だけ`--skip-registration`を指定します。
 
-バックアップは既存DBをアーカイブへ書き出す操作であり、復元はDBをアーカイブの内容に置き換える操作です。**通常のBot更新ではDBの削除・再作成や、アーカイブからの復元を行いません。** `dropdb`・`createdb`や、データ復元としての`pg_restore`は実行しません。バックアップ手順の`pg_restore --list`は目次を読むだけで、DBを復元しません。取得・目次確認・記録だけを行い、下記の更新手順へ戻ってください。
+スクリプトは旧アプリの停止前にイメージを準備・固定します。Composeプロジェクト、作業ディレクトリ、PostgreSQL 18のクラスタ・DB・ロール・ボリューム、設定上のDiscord Application ID、適用済みのWEFTマイグレーションを照合します。PostgreSQLが稼働する状態で、旧コンテナの終了コード0と今回の`shutdown_completed`を確認します。停止後、非公開の`weft-backups/`に完全なカスタム形式アーカイブ、目次、取得元と更新先の情報を保存します。対象スキーマを確認し、アーカイブ全体を読み取れた場合にバックアップを確定します。確定済みバックアップは保護された保管先へコピーし、[隔離環境で復元を訓練](Backup-and-Recovery-ja#private-storage-and-restore-drills)してください。
 
-先に上記の対象確認を完了してから、次の順で進めます。全工程でPostgreSQLを維持し、手順3の停止後は手順5のマイグレーションが成功するまでアプリを停止したままにします。
+固定したイメージでマイグレーションとすべての登録が完了してからアプリを起動します。その後、[readinessと遅延処理を確認](#restart-and-delayed-work)します。通常起動とWEFTのマイグレーション・コマンド登録は分離されています。pg-bossのスキーマはスケジューラーが管理します。
 
-1. 更新先のソース・イメージ、マイグレーション要件、コマンド変更を確認し、新しいイメージとコミット済みの`drizzle/`を一体で管理します。これとは別に、導入時の運用記録とDockerのコンテナ詳細から、現在稼働しているアプリのソース版・イメージIDを控えます。バックアップの取得元はこの旧版であり、新しいチェックアウトの版ではありません。
-2. 更新先のチェックアウトで`docker compose build app`を実行し、成功を確認します。このコマンドはアプリの起動・再作成をせずにビルドするため、イメージの準備中は旧アプリを稼働させておけます。新しいイメージはまだ起動しません。
-3. [停止確認の手順](#stop-and-verify)で旧アプリを止めます。終了コード0、この停止に対応する`shutdown_completed`、PostgreSQLの継続稼働を確認してください。停止失敗や確認不能なら、バックアップ・移行の前に調査します。
-4. アプリを停止したまま、[バックアップの取得・目次確認・記録](Backup-and-Recovery-ja#create-and-inspect-a-backup)を行います。手順1で控えた旧ソース版・イメージを取得元、新しい版を移行予定先としてアーカイブと一緒に記録し、取得と確認の成功後だけ次へ進んでください。**このバックアップ後に旧アプリを再起動しません。** バックアップガイドの[取得後の進め方](Backup-and-Recovery-ja#continue-after-backup)では更新の経路を選び、このページの手順5へ戻ります。復元やDB削除の実行ブロックには進みません。
-5. 準備済みの更新先イメージで、マイグレーションを**1プロセスだけ**実行します。
+通常のメンテナンスではPostgreSQLを稼働させたまま`docker compose stop -t 45 app`で停止し、`docker compose start app`で準備済みのコンテナを再開します。Composeでも同じプロジェクト・設定ファイル指定を使ってください。成功時に自動生成される`compose.override.yaml`は検証済みのイメージを固定します。リリースファイルの交換時も残してください。通常のファイル自動選択で読み込まれます。`-f`を明示する場合は`-f compose.yaml -f compose.override.yaml`と指定します。設定を変更せず`docker compose up -d`を実行しても、このオーバーライドを読み込めば同じイメージとコンテナを使用します。更新の代わりに`up`、`pull`、アプリの再作成を行わないでください。`unless-stopped`では意図的に停止したアプリはデーモン再起動後も停止状態を維持し、異常終了時は再起動し得ます。Dockerによる再起動はComposeのPostgreSQLヘルス条件を待ちません。WEFTは起動時に依存先を確認します。起動直後の失敗時は原因調査と手動起動が必要になる場合があります。ヘルス状態の悪化だけではDockerは再起動しません。
 
-   ```sh
-   docker compose run --rm app node dist/migrate.js
-   ```
+<a id="migrate-an-existing-source-build"></a>
 
-   この単発プロセスの終了コード0と、出力の`migration_succeeded`を確認します。`migration_failed`や0以外の終了コードなら調査し、結果を非公開で保存してください。これは移行コマンド自身の出力であり、停止中アプリのログとは別です。失敗時はアプリを停止したままにします。状態が不明なDBや、一部の変更だけが適用されたDBで新旧いずれのアプリも起動せず、適用済みSQL・journalの書換えや導入先での変更SQLの生成も行いません。
+## ソースビルド環境をリリースイメージへ移行する
 
-6. 移行成功後だけ、準備したアプリを`docker compose up -d app`で起動します。[readiness](Installation-and-Setup-ja#verify-the-first-run)と、復旧ログ・実際のDiscordでの結果を含む[再起動後の遅延処理](#restart-and-delayed-work)を確認してください。コンテナ設定を変更した場合は正常停止確認後に、準備済みイメージで`docker compose up -d --no-deps --force-recreate app`などを使い、アプリだけ再作成します。
-7. 更新先ソースのツールから、[コマンド登録手順](Installation-and-Setup-ja#register-commands)に従い、実際に使ったサーバー単位・グローバルの各範囲へコマンドを再登録します。再起動だけでは登録されません。読取専用コマンドと、確認用リソースを使った代表的な操作も確認し、ソース版、バックアップの保存先、マイグレーション結果、確認結果を非公開で記録します。
+**元のComposeプロジェクトのディレクトリ**で作業します。既存のアプリとPostgreSQL、Composeプロジェクト名とボリューム、導入記録にあるイメージ・ソースリビジョンを確認します。PostgreSQL設定と非公開ファイルを保持し、更新先のファイルを同じ場所に置きます。元のプロジェクト名が既定と異なる場合は明示指定します。元のプロジェクトやディレクトリを特定できなければ、先に照合してください。ディレクトリの変更で空のプロジェクトを選ぶ可能性があります。
 
-WEFTのマイグレーションは明示実行で追記専用です。通常起動では行いません。
-スケジューラ自身のDBスキーマはスケジューラ起動時に移行し、WEFTのマイグレーションで管理しません。
-原因不明の予約投稿・実行指示の障害のためにスケジューラ状態を消去しないでください。記載した復旧手順はDB・アプリのダウングレードに対応しません。
+開発版v0.9.0（リビジョン`4fb0391b34318c1a43a8a3344c9245de6828b6c5`）では、元のプロジェクトで**稼働中の完全なイメージID**を使います。導入記録のIDと照合し、そのリビジョンからビルドしたことを確認します。必要なら元のプロジェクト・ファイル指定を付けて次を実行します。
+
+```sh
+docker inspect --format '{{.Image}}' "$(docker compose ps -q app)"
+bash deploy.sh update --global --from-v0.9.0 'sha256:REPLACE_WITH_RECORDED_ID'
+```
+
+例のIDを置き換え、使用中の登録範囲を指定します。例外はv0.9.0からv0.1.0への移行に限ります。両イメージのコンパイル済み実行ファイル、依存関係の宣言、マイグレーションファイルと、DBの適用済み履歴の一致が必要です。旧ソースリビジョンとv0.1.0実装の基点は依存関係のロックファイルも含めて照合済みです。ラベルがないイメージの出自はスクリプトで証明できません。独自ビルドや出自不明で成果物の異なるものは別途互換性を確認します。他のダウングレードは非対応です。
+
+<a id="recover-a-failed-deployment"></a>
+
+## セットアップや更新の失敗から復旧する
+
+一時的な原因を解消したら、同じディレクトリ・リリース・対象・登録範囲で、同じ `setup` または `update` コマンドを再実行します。非公開の `.weft-deploy.pending`、生成済みの `compose.override.yaml`、バックアップを保持してください。途中でタグが付け替わっても、記録済みのイメージを使います。接続や認証の設定は修正できます。対象 DB と設定上の Application ID は照合されます。
+
+`compose.override.yml`、`docker-compose.override.yml`、`docker-compose.override.yaml` は Compose の自動選択の候補です。存在するとデプロイはイメージ取得や停止前に拒否します。既存ファイルの内容を確認し、利用者自身で保管先や設定を整理してください。生成済みの `compose.override.yaml` はそのまま使えます。
+
+- 更新では、旧アプリの停止証跡、バックアップの取得元・チェックサム、DB と移行履歴を再確認します。更新前のアーカイブを再利用し、対象の移行履歴がすでに揃っていればマイグレーションを再実行しません。登録の途中で止まった場合は、指定済みの全範囲に同じ定義を登録し直します。
+- 停止証跡が取れない、確定済みバックアップが欠落・破損した、対象が変わった、移行履歴が不明、またはアプリが稼働中で安全な再開を確認できない場合は停止します。`docker compose ps -a` と記録された失敗段階を確認し、アプリを手動で起動せず、[バックアップと復旧](Backup-and-Recovery-ja)に沿って DB と外部 Discord 操作の状態を調べます。`.partial.` のアーカイブは未確定です。更新後の DB を更新前のバックアップに使わないでください。必要な場合は確認済みの対応する DB とアプリ版を復元します。
+- 同じコマンドでの再試行も、アプリの作成と起動を分離し、readiness 確認までは再起動を無効にします。中断時に対象アプリが稼働中なら、そのプロセスと DB の状態を確認してから扱いを決めてください。
+
+### 停止証跡を取得できない場合
+
+実行中の旧アプリに `LOG_LEVEL=info`・`debug`・`trace` と、`docker logs` で読み取れるログドライバーが必要です。設定ファイルを編集しても、稼働中のコンテナには反映されません。更新を始める前に、旧イメージ ID を控え、保守時間を確保します。通常の停止手順と利用できる運用証跡で終了を確認し、証拠が不足する場合は先にその状態を調査してください。DB とイメージを維持した保守作業で旧アプリのログ設定を直す場合は、以下の起動手順で**同じ旧イメージ**を使用します。readiness を確認後、更新を再実行します。
+
+<a id="when-manual-creation-is-necessary"></a>
+
+### 手動でコンテナを作成する場合
+
+DB、イメージ、移行、登録の確認が済んだ場合に限り、停止を確認した旧アプリのコンテナを ID 指定の `docker rm ID` で取り除きます。PostgreSQL を稼働させたまま、アプリを `docker compose up --no-start --no-recreate --no-build --pull never app` で作成します。検証対象のイメージを指定した Compose ファイルだけを使ってください。例えば記録した旧イメージを使用する場合は `WEFT_IMAGE=sha256:... docker compose -f compose.yaml ...` とし、元のプロジェクト・設定ファイル指定を維持します。`docker compose ps -aq app` と `docker inspect` で新しいコンテナのイメージ ID と未起動状態を確認し、その ID に `docker update --restart=no ID`、`docker start ID` を順に実行します。[readiness](Installation-and-Setup-ja#verify-the-first-run)の成功後だけ `docker update --restart=unless-stopped ID` を実行します。確認や再起動設定に失敗したら `docker update --restart=no ID` と `docker stop -t 45 ID` を実行し、停止状態を確認します。
+
+導入ディレクトリは `flock` で排他し、対象 Engine 上の `<project>-weft-deploy-lock` で同じプロジェクトの実行を排他します。手動 Compose 操作や外部 DB ライターはこの排他の対象外です。中断や強制終了でロックが残った場合は、元のスクリプト、一時コンテナと移行処理が終了したことを確認してから、その停止ロックだけを `docker rm <project>-weft-deploy-lock` で削除し、同じコマンドを再試行します。ボリュームと記録を保持してください。
+
+### PostgreSQL 作成の応答を失った場合
+
+未起動の PostgreSQL コンテナとボリュームを setup の記録に照合できれば、同じ `setup` で再開できます。初回起動は、Compose のヘルス状態に加えて `postgres:5432` のTCP受付を最大120回確認してから、認証・DBの同一性・移行履歴を検証します。
+
+所属を照合できない場合は、同じ Engine・プロジェクトの `docker compose ps -a`、PostgreSQL のマウント、ボリュームのラベルを記録してください。プロジェクト名だけで所有を決めず、保留ファイルやラベルを編集して引き継がせないでください。元のコンテナ・ボリュームは保持します。安全に引き継げなければ、専用ディレクトリと未使用のプロジェクト名・ホスト側DBポートで新しい環境を用意します。データがあり得る場合は、取得元を確認できたアーカイブを[バックアップと復旧](Backup-and-Recovery-ja)に沿って別の復元先で検証します。元のDBに上書きしないでください。
+
+<a id="return-to-routine-operations"></a>
+
+### 手動復旧から通常運用へ戻る
+
+1. 保留中は通常の `docker compose start` や `up` を使わないでください。既存コンテナや旧オーバーライドから旧版が起動する可能性があります。元のプロジェクト、DB・ロール・ボリューム、対象イメージ、更新前バックアップを確認します。
+2. すでに手動で対象イメージを起動した場合は、再起動ポリシーを無効にし、対象のコンテナ ID を確認してから通常の45秒の猶予で停止させます。元の `setup` または `update` コマンドは、終了コード 0 と、そのコンテナの直近の実行に対応する `shutdown_completed` ログを確認します。証跡が不足する場合は停止状態を維持し、ログ・バックアップ・保留記録を保持して、下記の復旧手順に進んでください。停止ログを作るためだけにアプリを再起動しないでください。未起動の対象は再試行できます。起動失敗時にスクリプトが再起動を無効にして停止を記録した場合は、その実行に限り再試行できます。
+3. 確認済みの移行チェックポイントがあれば、同じ `setup` または `update` を実行します。スクリプトは停止済みコンテナのイメージと完全な対象移行履歴を照合し、更新では元のバックアップを検証します。登録は元の指定範囲に再実行し、readiness、再起動ポリシー、イメージ固定まで確定して保留記録を解除します。
+4. スクリプトで照合できなければ通常運用に戻さず、保留記録とバックアップを非公開で保持します。元の記録とリソースの対応を復元するか、別プロジェクトの復元先を使います。元のプロジェクトを廃止する場合は、作業と一時コンテナが終了し、切替先の検証が済んでから、旧保留記録・構成・バックアップを元のプロジェクト名とともに非公開で保管します。保留記録の削除で安全確認を省略しないでください。
+
+保留操作のない環境を手動で復元した場合は、復元先のプロジェクト・DB・ボリューム、対応するイメージ、移行完了、必要な登録の成功、旧バックアップの保管を確認し、[再起動を制御した手動起動](#when-manual-creation-is-necessary)を完了します。readiness 成功後、確認済みの PostgreSQL コンテナに `docker update --restart=unless-stopped POSTGRES_CONTAINER_ID` を実行し、`docker inspect` で両サービスのポリシーを確認します。固定先を変更する場合は、実際の app の `.Image` と記録済みの対象 ID を照合し、専用ディレクトリで次の形式の `compose.override.yaml` を非公開で確定します。既存の独自オーバーライドは上書きしません。
+
+```bash
+# Record the verified image ID from docker inspect --format '{{.Image}}' APP_CONTAINER_ID.
+image_id='sha256:REPLACE_WITH_VERIFIED_ID'
+(
+  set -e
+  [[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]]
+  umask 077
+  file=$(mktemp .weft-deploy.tmp.XXXXXX)
+  printf '%s\nservices:\n  app:\n    image: %s\n' \
+    '# Generated by WEFT deploy.sh. Keep this file with the deployment.' "$image_id" > "$file"
+  mv -T -- "$file" compose.override.yaml
+)
+```
+
+終了済み操作のロックが残っている場合は上記の停止確認を行います。元のプロジェクトと設定ファイル指定で `docker compose ps` と `docker compose config --images` を実行し、プロジェクトと固定イメージを確認してから通常運用に戻ります。次回更新には通常の `deploy.sh update` を使います。
 
 <a id="restart-and-delayed-work"></a>
 
@@ -136,4 +187,4 @@ DB確認の待機は最大2秒です。readinessはキュー確認・修復・Di
 
 Composeはコンテナ内で30秒ごとに確認し、1回5秒、3回失敗でunhealthy、起動猶予は60秒です。ヘルスポートは公開しません。unhealthyの場合は不成立の条件を調査してください。その結果だけでは、それ以前のDiscord操作の成否は判断できません。
 
-同梱のCompose設定では、`postgres`と`app`のどちらにも`restart`ポリシーを指定していません。ヘルスチェックで`unhealthy`と判定されても、コンテナは再起動しません。`depends_on: condition: service_healthy`は起動時に依存先の健全性を確認する条件であり、稼働中の復旧機構ではありません。そのため、自動復帰は保証されません。[原因を調査・解消](Troubleshooting-ja#startup-migration-or-readiness-failure)してから手動で復帰させます。アプリがまだ動いている場合は[停止確認の手順](#stop-and-verify)で停止し、PostgreSQLが稼働している状態で[起動手順](Installation-and-Setup-ja#start-application)に従って再び起動してください。[readiness](Installation-and-Setup-ja#verify-the-first-run)と[再起動後の遅延処理](#restart-and-delayed-work)も確認します。
+ヘルスチェックで `unhealthy` になっても Docker はコンテナを再起動しません。Engine による再起動は Compose の PostgreSQL ヘルス条件を待ちません。[原因を調査・解消](Troubleshooting-ja#startup-migration-or-readiness-failure)し、未完了のデプロイは[再試行手順](#recover-a-failed-deployment)に従ってください。

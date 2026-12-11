@@ -8,6 +8,8 @@ Use this page to create a private database backup or restore a trusted archive. 
 
 ## Choose the procedure
 
+For a regular update, [`deploy.sh update`](Operations#upgrade-in-order) produces a private archive, its table of contents, and source/target context under `weft-backups/`. Retain the verified backup on protected storage. Use the manual backup steps below for standalone backups or recovery.
+
 | Need                               | Follow this route                                                                                                                                                                         |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Take a backup without upgrading    | Verify the app stop → [create and inspect](#create-and-inspect-a-backup) → [restart the same release](#continue-after-backup).                                                            |
@@ -156,11 +158,13 @@ Compare the database and role, representative counts and migration history witho
 After those checks succeed, run exactly one target-release migration process:
 
 ```sh
-docker compose run --rm app node dist/migrate.js
+docker compose run --rm --no-deps app node dist/migrate.js
 ```
 
-Require successful completion. For the same version, expect a no-op; a newer target version may apply its committed migrations. Repeat the database checks afterward. Only then start the app, [check readiness](Installation-and-Setup#verify-the-first-run), and review
+Require successful completion. For the same version, expect a no-op; a newer target version may apply its committed migrations. Repeat the database checks afterward. Only then follow the [gated app startup](Operations#when-manual-creation-is-necessary), [check readiness](Installation-and-Setup#verify-the-first-run), and review
 startup recovery and current Discord state. Readiness alone does not establish that restored reservations and records agree with the actual state in Discord.
+
+After a manual restore, [complete the deployment record and pin the verified image](Operations#return-to-routine-operations) before ordinary Compose operations. During a pending operation, keep its original backup and use the original deployment command to complete recovery.
 
 <a id="private-storage-and-restore-drills"></a>
 
@@ -195,6 +199,8 @@ docker compose --project-name weft-restore-drill-20261023 --env-file /absolute/p
 ```
 
 Use that entire Compose prefix in place of **every** `docker compose` in the drill and linked procedures, including the examples earlier on this page for migration, backup and restore, and later cleanup. Do not fall back to an unqualified command from your normal checkout. See Docker's [project-name selection](https://docs.docker.com/compose/how-tos/project-name/) and [variable precedence](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/).
+
+With the standard configuration, obtain and verify the image for the intended drill release before migration. For a source build, add `-f /absolute/path/to/WEFT/compose.build.yaml` to that same prefix and run `build app` once before running the migration. Carry the same prefix into the drill and cleanup.
 
 ### Run the drill and compare evidence
 

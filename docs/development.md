@@ -721,7 +721,37 @@ Do not mock PostgreSQL when the test is specifically intended to verify PostgreS
 
 The exact test-database mechanism must be selected during project-foundation implementation.
 
+## Source builds with Compose
+
+The default `compose.yaml` uses the release's prebuilt GHCR image. When starting from a source checkout, use Compose 2.24.4 or newer and explicitly layer `compose.build.yaml` over the base file. The overlay resets `app.image` after the base file interpolates `WEFT_IMAGE`, so even a configured GHCR tag or digest does not become the local build tag. Compose uses its generated project-local app image. The `never` pull policy applies to the app service. A build can still obtain Dockerfile base images and package dependencies.
+
+Prepare a private, disposable settings file for development or a restore drill. Use the same project name, env file and both Compose files throughout. Build once, start only PostgreSQL, and run the production migration entrypoint:
+
+```sh
+weft_dev() {
+  docker compose --project-name weft-dev --env-file /absolute/private/path/dev.conf \
+    -f compose.yaml -f compose.build.yaml "$@"
+}
+weft_dev build app
+weft_dev up -d --wait postgres
+weft_dev run --rm --no-deps app node dist/migrate.js
+```
+
+If running WEFT against a development Discord app, register explicitly with the same image and start the app only after preparation succeeds. Use `weft_dev run --rm --no-deps app node dist/deploy-commands.js` with `DISCORD_GUILD_ID` in `dev.conf`, or append `--global` to select Global explicitly. Use a dedicated development Discord application and disposable data. `weft_dev up -d --wait --no-build app` starts the prepared image.
+
+Repository checks use a dedicated PostgreSQL 18 instance and the six `TEST_DATABASE_*` values documented below. The deployment control-flow test uses mock Docker commands. The Docker test uses a locally built runtime with fixture app and registration I/O and runs the unchanged production migration runner on disposable PostgreSQL. Run it only on a disposable Docker Engine or CI runner:
+
+```sh
+bash -n deploy.sh
+bash scripts/check-compose-release.sh
+bash test/deployment/mock.sh
+docker build --target runtime -t weft-deployment-verification:local .
+bash test/deployment/docker.sh weft-deployment-verification:local
+```
+
 ## Production migration operations
+
+Standard deployments use `bash deploy.sh setup` and one explicit `bash deploy.sh update` with the intended registration scopes. See the [Operations guide](wiki/Operations.md#upgrade-in-order) for release selection, checked backups, migration from a source build and failure recovery. The manual commands below apply to an already identified project and verified image. For a source build or restore drill, substitute the explicit Compose invocation from the previous section for each command. For a failed image deployment, keep the generated override and pending record and retry the original command. For manual creation after verification, use the [readiness and restart-policy gate](wiki/Operations.md#when-manual-creation-is-necessary).
 
 Migration generation (`corepack pnpm db:generate`) is a development operation. The
 `corepack pnpm db:migrate` command uses Drizzle Kit from a source checkout with development
@@ -737,10 +767,10 @@ For an initial deployment:
 3. Run exactly one WEFT migration process against the database:
 
    ```sh
-   docker compose run --rm app node dist/migrate.js
+   docker compose run --rm --no-deps app node dist/migrate.js
    ```
 
-4. Confirm the command exits successfully before starting WEFT with `docker compose up -d app`.
+4. Confirm the command exits successfully before the [gated app startup](wiki/Operations.md#when-manual-creation-is-necessary).
 5. Check `/health/ready`. Deploy Discord commands separately where required.
 
 For an upgrade:
@@ -760,11 +790,7 @@ logged `shutdown_completed`, exited with status 0, and left PostgreSQL running. 
 failed or unverified shutdown before recreating the app. After any required release migrations,
 recreate only the app with the prepared release image:
 
-```sh
-docker compose up -d --no-deps --force-recreate app
-```
-
-Check `/health/ready` afterward. This stop-grace-period change requires no database migration or
+Use the [readiness and restart-policy gate](wiki/Operations.md#when-manual-creation-is-necessary) to recreate the stopped app and check `/health/ready`. This stop-grace-period change requires no database migration or
 Discord command deployment. Keep PostgreSQL running throughout the transition.
 
 The migration command never starts the Discord application or pg-boss.
@@ -863,7 +889,7 @@ source WEFT release/image ID or Git revision, and intended restore target releas
 existing records. Keep this context with the archive without inventing a new manifest format.
 
 After the archive is promoted and its context recorded, restart the **same WEFT release** with
-`docker compose up -d app`. Run the container-local `/health/ready` command under
+`docker compose start app`. Run the container-local `/health/ready` command under
 [Verify the database, migrate, then start WEFT](#verify-the-database-migrate-then-start-weft)
 and require HTTP 200 (command exit status 0). Backup does not change database state, so it does
 not require a WEFT migration.
@@ -964,7 +990,7 @@ Before app startup, run the target release's explicit WEFT migrations, even when
 same release:
 
 ```sh
-docker compose run --rm app node dist/migrate.js
+docker compose run --rm --no-deps app node dist/migrate.js
 ```
 
 For the same release this should be a successful no-op. A newer target release applies its
@@ -973,10 +999,9 @@ database-level check above to inspect the resulting target schema. Run only one 
 The migration command does not connect to Discord or start pg-boss. Normal pg-boss startup later
 owns its own internal migration and compatibility behavior.
 
-Only after restore, database verification, and target-release migration all succeed:
+Only after restore, database verification, and target-release migration all succeed, follow the [gated app startup](wiki/Operations.md#when-manual-creation-is-necessary) and check readiness:
 
 ```sh
-docker compose up -d app
 docker compose exec -T app node -e "fetch('http://127.0.0.1:' + process.env.HEALTH_PORT + '/health/ready').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"
 ```
 

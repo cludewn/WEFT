@@ -12,3 +12,7 @@ coverage
 
 logs
 *.log
+weft-backups
+compose.override.yaml
+.weft-deploy.pending
+.weft-deploy.tmp.*
