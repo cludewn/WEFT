@@ -59,7 +59,7 @@ docker compose ps
 
 Setup registers Global commands by default. Resolve a temporary failure and rerun the same command. When it reports readiness, try `/config show` as an authorized administrator. For routine maintenance, use `docker compose stop -t 45 app` and `docker compose start app` while PostgreSQL stays running.
 
-For an update, keep your existing directory, `.env`, and generated `compose.override.yaml`. Obtain the target release's three files and review its notes. If you use Global commands, run `bash deploy.sh update --global`. See the [Operations guide](https://github.com/cludewn/WEFT/wiki/Operations#upgrade-in-order) for Guild scope, source-build migration, and failure recovery.
+For an update, keep your existing directory, `.env`, and generated `compose.override.yaml`. Obtain the target release's three files and review its notes. To use the new image default, remove any stale `WEFT_IMAGE` entry from the private settings and run `unset WEFT_IMAGE` in the deployment shell. To select an image explicitly, set `WEFT_IMAGE` to the intended tag or digest and check that a shell override does not take precedence. If you use Global commands, run `bash deploy.sh update --global`. See the [Operations guide](https://github.com/cludewn/WEFT/wiki/Operations#upgrade-in-order) for Guild scope, source-build migration, and failure recovery.
 
 ## Security
 

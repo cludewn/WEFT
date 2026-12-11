@@ -59,7 +59,7 @@ docker compose ps
 
 既定でGlobalコマンドを登録します。一時的に失敗した場合は原因を解消し、同じコマンドで再試行します。稼働準備完了が表示されたら、権限のある管理者として`/config show`を試してください。通常のメンテナンスではPostgreSQLを稼働させたまま、`docker compose stop -t 45 app`で停止し、`docker compose start app`で再開します。
 
-更新時は既存のディレクトリ、`.env`、自動生成された`compose.override.yaml`を維持し、更新先のリリースの3ファイルとリリースノートを確認します。Global登録を使用している場合は`bash deploy.sh update --global`を実行します。Guild登録、ソースビルド環境の移行、失敗時の復旧は[運用ガイド](https://github.com/cludewn/WEFT/wiki/Operations-ja#upgrade-in-order)を参照してください。
+更新時は既存のディレクトリ、`.env`、自動生成された`compose.override.yaml`を維持し、更新先のリリースの3ファイルとリリースノートを確認します。新しい既定イメージを使う場合は、非公開設定から古い`WEFT_IMAGE`の指定を外し、デプロイを実行するシェルで`unset WEFT_IMAGE`を実行します。明示指定する場合は目的のタグまたはDigestを選び、シェルの設定で上書きされないことを確認します。Global登録を使用している場合は`bash deploy.sh update --global`を実行します。Guild登録、ソースビルド環境の移行、失敗時の復旧は[運用ガイド](https://github.com/cludewn/WEFT/wiki/Operations-ja#upgrade-in-order)を参照してください。
 
 ## セキュリティ
 

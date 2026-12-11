@@ -10,12 +10,12 @@
 
 通常の更新では[`deploy.sh update`](Operations-ja#upgrade-in-order)が非公開の`weft-backups/`にアーカイブ、目次、取得元と更新先の情報を作成します。検証済みのバックアップを保護された保管先に移してください。単独でのバックアップや復旧時は以下の手動手順を使います。
 
-| 目的                           | 進め方                                                                                                                                              |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 更新せずバックアップを取得する | アプリの停止確認→[取得と確認](#create-and-inspect-a-backup)→[同じ版で再起動](#continue-after-backup)                                                |
-| 更新中にバックアップを取得する | [更新手順](Operations-ja#upgrade-in-order)に従い、新イメージ準備→旧アプリの停止確認→取得と確認→停止を維持して移行へ戻ります。                       |
-| バックアップを復元する         | Discordへの影響評価→停止・対象確認→[DBを削除・再作成して復元](#restore-into-a-clean-target-database)→[確認・移行・起動](#verify-migrate-then-start) |
-| 復元できるか確認する           | [分離した復元訓練](#private-storage-and-restore-drills)を行います。Discordは起動しません。                                                          |
+| 目的                           | 進め方                                                                                                                                                   |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 更新せずバックアップを取得する | アプリの停止確認→[取得と確認](#create-and-inspect-a-backup)→[同じ版で再起動](#continue-after-backup)                                                     |
+| 更新前のバックアップを用意する | [通常の更新](Operations-ja#upgrade-in-order)で検証済みバックアップを作ります。別途手動で取得した場合は[取得後の手順](#continue-after-backup)に進みます。 |
+| バックアップを復元する         | Discordへの影響評価→停止・対象確認→[DBを削除・再作成して復元](#restore-into-a-clean-target-database)→[確認・移行・起動](#verify-migrate-then-start)      |
+| 復元できるか確認する           | [分離した復元訓練](#private-storage-and-restore-drills)を行います。Discordは起動しません。                                                               |
 
 DBを復元しても、Discordの送信・編集・名前・アーカイブ状態・削除・権限は戻りません。
 **古い予約状態を復元すると、バックアップ後に送信済みの投稿が再び実行候補になる場合があります。**
@@ -92,7 +92,7 @@ UTC取得日時、DB名、PostgreSQLメジャー版、取得元WEFT・イメー�
 アーカイブの取得・目次確認・記録が成功した後だけ、取得目的に応じて進みます。
 
 - **更新せずバックアップを取得した場合:** 同じ取得元の版を起動し、[readiness](Installation-and-Setup-ja#verify-the-first-run)を確認します。取得だけならマイグレーションは不要です。起動前に、選択しているイメージがその取得元の版であることを確認してください。
-- **更新中にバックアップを取得した場合:** アプリの停止とPostgreSQLの稼働を維持し、[更新手順](Operations-ja#upgrade-in-order)の手順5へ戻って、準備済みの更新先イメージで移行します。バックアップと移行の間に旧アプリを再起動しません。
+- **更新前に手動でバックアップを取得した場合:** 保留操作がなければ、取得元と同じプロジェクト・設定を指定した `docker compose start app` で停止確認済みのコンテナをそのまま再開し、[readiness](Installation-and-Setup-ja#verify-the-first-run)を確認してから[通常の更新](Operations-ja#upgrade-in-order)を実行します。`deploy.sh update` が改めて正常停止を確認し、新しい更新前バックアップを作成・検証します。保留記録があればアプリを停止したまま[保留中の復旧手順](Operations-ja#return-to-routine-operations)に進みます。
 - **復元訓練の場合:** Discordアプリを停止したまま、[分離した訓練](#private-storage-and-restore-drills)を続けます。
 
 **バックアップの取得手順はここで終了です。** 以下の復元手順はDBを置き換える操作であり、別途判断した復旧時だけに使います。バックアップ取得や通常更新の一部として実行しないでください。
@@ -102,15 +102,33 @@ UTC取得日時、DB名、PostgreSQLメジャー版、取得元WEFT・イメー�
 ## 復元先を確認し、DBを削除・再作成して復元する
 
 信頼できる空でないアーカイブ、取得元と復元先の版、Composeプロジェクト・DB・ロール、稼働中のPostgreSQL、該当する停止状態を確認します。
-新しい版のバックアップを古いアプリへ復元しないでください。絶対パスを指定して目次を確認します。
+新しい版のバックアップを古いアプリへ復元しないでください。
+
+**DB の削除・再作成は DB の OID を変更します。** 元の DB 同一性を要求する保留中の `setup` や `update` は、データを復元しても再開できません。保留中に復元が必要な場合は元の記録・DB・ボリュームを保持し、別のディレクトリ、固有の Compose プロジェクトとボリューム、未使用の DB ポートを持つ[分離した復元先](#private-storage-and-restore-drills)を使います。切り替え前に[保留中の復旧手順](Operations-ja#return-to-routine-operations)を確認してください。
+
+確認済みの復元先ディレクトリで、対象プロジェクト名、非公開設定ファイルの絶対パス、ローカルに用意した検証済みイメージの完全な ID を指定します。検証済みのソースビルドもイメージ ID で指定できます。以下の `weft_restore` は対象の `compose.yaml` だけを読み込み、既存の override を保持したまま旧版の選択を防ぎます。復元・移行・起動を通して同じ指定を使います。表示されたイメージを記録と照合し、アーカイブの目次を確認します。
 
 ```sh
+restore_dir=$PWD
+restore_project='weft-restore'
+restore_settings='/absolute/private/path/to/restore.conf'
+restore_image='sha256:REPLACE_WITH_VERIFIED_ID'
+
+weft_restore() {
+  WEFT_IMAGE="$restore_image" docker compose --project-directory "$restore_dir" \
+    --project-name "$restore_project" --env-file "$restore_settings" \
+    -f "$restore_dir/compose.yaml" "$@"
+}
+
+test "$(docker image inspect --format '{{.Id}}' "$restore_image")" = "$restore_image"
+weft_restore config --images
+
 backup_file='/absolute/private/path/to/weft-backup.dump'
 test -s "$backup_file"
-docker compose exec -T postgres pg_restore --list < "$backup_file"
-docker compose ps -a app
-docker compose ps postgres
-docker compose exec -T postgres sh -c 'printf "target database: %s; role: %s\n" "$POSTGRES_DB" "$POSTGRES_USER"'
+weft_restore exec -T postgres pg_restore --list < "$backup_file"
+weft_restore ps -a app
+weft_restore ps postgres
+weft_restore exec -T postgres sh -c 'printf "target database: %s; role: %s\n" "$POSTGRES_DB" "$POSTGRES_USER"'
 ```
 
 すべての結果を確認してください。次の操作は**設定された対象DBを削除します**。全確認が成功した後だけ実行します。
@@ -120,9 +138,13 @@ docker compose exec -T postgres sh -c 'printf "target database: %s; role: %s\n" 
 ```sh
 (
   set -e
-  docker compose exec -T postgres sh -c 'exec dropdb --no-password -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB"'
-  docker compose exec -T postgres sh -c 'exec createdb --no-password -U "$POSTGRES_USER" --maintenance-db=postgres --template=template0 --owner="$POSTGRES_USER" "$POSTGRES_DB"'
-  docker compose exec -T postgres sh -c 'exec pg_restore --no-password -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges --single-transaction' < "$backup_file"
+  if [ -e "$restore_dir/.weft-deploy.pending" ] || [ -L "$restore_dir/.weft-deploy.pending" ]; then
+    printf 'A pending deployment record exists. Use a separate restore target.\n' >&2
+    exit 1
+  fi
+  weft_restore exec -T postgres sh -c 'exec dropdb --no-password -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB"'
+  weft_restore exec -T postgres sh -c 'exec createdb --no-password -U "$POSTGRES_USER" --maintenance-db=postgres --template=template0 --owner="$POSTGRES_USER" "$POSTGRES_DB"'
+  weft_restore exec -T postgres sh -c 'exec pg_restore --no-password -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges --single-transaction' < "$backup_file"
 )
 ```
 
@@ -137,7 +159,7 @@ PostgreSQL 18の復元は1トランザクションでエラー時に失敗しま
 最初にDB確認を実行します。結果を確認するまで、マイグレーションやアプリ起動へ進まないでください。
 
 ```sh
-docker compose exec -T postgres sh -c 'exec psql -X -v ON_ERROR_STOP=1 --no-password -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+weft_restore exec -T postgres sh -c 'exec psql -X -v ON_ERROR_STOP=1 --no-password -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
 select current_database(), current_user;
 select count(*) as guild_settings_rows from public.guild_settings;
 select count(*) as drizzle_migration_rows from drizzle.__drizzle_migrations;
@@ -150,13 +172,13 @@ SQL
 DB確認が成功した後、対象版のマイグレーションを1プロセスだけ実行します。
 
 ```sh
-docker compose run --rm --no-deps app node dist/migrate.js
+weft_restore run --rm --no-deps app node dist/migrate.js
 ```
 
-正常終了を確認してください。同じ版なら変更なし、新しい対象版ならコミット済みのマイグレーションを適用する場合があります。その後、DB確認を再実行します。ここまで成功した後だけ[再起動を制御した手動起動](Operations-ja#when-manual-creation-is-necessary)を行い、[readiness](Installation-and-Setup-ja#verify-the-first-run)、起動時復旧、現在のDiscord状態を調べます。
+正常終了を確認してください。同じ版なら変更なし、新しい対象版ならコミット済みのマイグレーションを適用する場合があります。その後、DB確認を再実行します。ここまで成功した後だけ、**起動手順のすべての Compose コマンドにも同じ `weft_restore` を使って**[再起動を制御した手動起動](Operations-ja#when-manual-creation-is-necessary)を行います。作成した app のイメージ ID が `$restore_image` と一致することを確認してから起動し、[readiness](Installation-and-Setup-ja#verify-the-first-run)、起動時復旧、現在のDiscord状態を調べます。
 readinessだけでは、復元した予約・記録が実際のDiscord上の状態と一致することは確認できません。
 
-手動復元後は、通常のCompose操作に戻る前に[復旧を確定し、検証済みイメージを固定](Operations-ja#return-to-routine-operations)します。保留中の操作がある場合は元のバックアップを保持し、元のデプロイコマンドで復旧を完了します。
+手動復元後は、通常のCompose操作に戻る前に[復旧を確定し、検証済みイメージを固定](Operations-ja#return-to-routine-operations)します。
 
 <a id="private-storage-and-restore-drills"></a>
 
@@ -183,19 +205,32 @@ readinessだけでは、復元した予約・記録が実際のDiscord上の状�
 
 - **アーカイブ:** 訓練専用の非公開ディレクトリと新しい保存先を選び、取得元DB・版・期待するデータを記録します。通常環境のバックアップ保存先と混同しないでください。
 
-次は、プロジェクト・設定・Compose定義を明示する**読取専用**の例です。パスとプロジェクト名は実際の訓練環境へ置き換えてください。
+[復元前確認](#restore-into-a-clean-target-database)の `weft_restore` に、訓練のディレクトリ・プロジェクト・非公開設定ファイル・検証済みのローカルイメージIDを指定します。ソースからビルドする場合は、訓練プロジェクトの `compose.yaml` と `compose.build.yaml` で一度ビルドし、検証済みのイメージIDを指定します。訓練中の呼び出しは `compose.yaml` だけを読み込みます。
 
 ```sh
-docker compose --project-name weft-restore-drill-20261023 --env-file /absolute/private/path/drill.conf -f /absolute/path/to/WEFT/compose.yaml ps -a
+weft_restore config --images
+weft_restore ps -a
 ```
 
-訓練とリンク先の手順で使う**すべて**の`docker compose`を、この指定を含む呼び出しに置き換えます。このページ前半のマイグレーション・取得・復元の実行例と、訓練後の削除も同様です。通常のチェックアウトで、指定なしのコマンドへ戻らないでください。詳細はDockerの[プロジェクト名の指定](https://docs.docker.com/compose/how-tos/project-name/)と[変数の優先順位](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)を参照してください。
-
-標準構成では、訓練に使うリリースのイメージをマイグレーション前に取得・確認します。ソースからビルドする場合は、同じ呼び出しに`-f /absolute/path/to/WEFT/compose.build.yaml`を加え、マイグレーション前に`build app`を一度実行します。訓練から後片付けまで同じ指定を使ってください。
+移行・バックアップ・復元・後片付けを含め、訓練とリンク先の手順で使う**すべて**のComposeコマンドに同じ `weft_restore` を使います。 詳細はDockerの[プロジェクト名の指定](https://docs.docker.com/compose/how-tos/project-name/)と[変数の優先順位](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)を参照してください。
 
 ### 訓練を実行して結果を照合する
 
-1. 訓練用のPostgreSQLサービス**だけ**を起動します。プロジェクト、コンテナ、ホストポート、マウントされたボリュームを記録した訓練対象と照合し、そのDBへ接続するDiscordアプリがないことを確認します。単発の`node dist/migrate.js`でWEFTマイグレーションを適用します。この処理はDiscordへ接続せず、pg-bossも初期化しません。
+1. 訓練用のPostgreSQLサービス**だけ**を起動し、Composeのhealthを確認します。
+
+   ```sh
+   weft_restore up -d --wait --wait-timeout 120 postgres
+   ```
+
+   コマンドの成功を確認し、プロジェクト、コンテナ、ホストポート、マウントされたボリュームを記録した訓練対象と照合します。そのDBへ接続するDiscordアプリがないことを確認し、TCP受付を確認できた場合だけ単発のマイグレーションを実行します。
+
+   ```sh
+   weft_restore exec -T postgres pg_isready -t 1 -h postgres -p 5432 &&
+     weft_restore run --rm --no-deps app node dist/migrate.js
+   ```
+
+   初期化中にTCP確認が失敗した場合は、初期化が終わってから再試行します。マイグレーションの成功を確認してから進みます。この処理はDiscordへ接続せず、pg-bossも初期化しません。
+
 2. レビュー済みのデータ投入ツールで、現在のDB構造に適合する識別可能なテスト行を用意します。設定・予約・監査の代表値と件数、Drizzle履歴、オブジェクトの所有権と設定ロールで利用できることを記録します。現在の制約を回避する行を独自に作成しないでください。
 3. スケジューラ復旧も調べる場合は、インストール済みのpg-boss版を使うDB専用の確認ツールを先に用意します。訓練DBだけへ接続し、WEFTのアプリ起動用モジュールの読み込み、Discordへの接続、送信・クローズワーカーの登録をせずにpg-bossを起動・停止し、接続プールを閉じる必要があります。`pgboss.version`、期待するキュー、代表的なジョブ状態の有無を記録します。WEFTマイグレーションではこのスキーマを作成せず、初期化・内部移行はpg-bossが担当します。ツールが未準備なら、この部分は延期し、スケジューラの利用可能性は未検証と記録してください。
 4. 訓練用のCompose指定と非公開保存先で[取得と目次確認](#create-and-inspect-a-backup)を行います。実際に存在した`public`・`drizzle`と、初期化済みなら`pgboss`を目次と照合します。訓練では取得後もDiscordアプリを起動しません。

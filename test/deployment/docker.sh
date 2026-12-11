@@ -4,6 +4,11 @@ umask 077
 
 # Run on a disposable Docker Engine/CI runner. This never reads the repository's .env.
 production_image=${1:?Supply a locally built production WEFT image}
+# Use the fixture settings for interpolation and project selection in Compose and deploy.sh.
+unset WEFT_IMAGE DATABASE_NAME DATABASE_USER DATABASE_PASSWORD DATABASE_PORT DATABASE_SSL \
+  DISCORD_TOKEN DISCORD_APPLICATION_ID DISCORD_GUILD_ID HEALTH_PORT LOG_LEVEL
+unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_PROFILES \
+  COMPOSE_REMOVE_ORPHANS COMPOSE_IGNORE_ORPHANS COMPOSE_COMPATIBILITY
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 tmp=$(mktemp -d)
 project=weft-deploy-test-${tmp##*.}
@@ -48,7 +53,7 @@ EOF
 # Verify normalized models with fabricated settings only. Never print the model.
 for mode in default tag digest source; do
   case $mode in
-    default) expected=ghcr.io/cludewn/weft:v$(node -p 'require(process.argv[1]).version' "$root/package.json"); unset WEFT_IMAGE ;;
+    default) expected=ghcr.io/cludewn/weft:v$(node -p 'require(process.argv[1]).version' "$root/package.json") ;;
     tag) expected=example.invalid/weft:v0.1.2; export WEFT_IMAGE=$expected ;;
     digest) expected=example.invalid/weft@sha256:$(printf 'a%.0s' {1..64}); export WEFT_IMAGE=$expected ;;
     source) export WEFT_IMAGE=example.invalid/unavailable:v0.1.2 ;;

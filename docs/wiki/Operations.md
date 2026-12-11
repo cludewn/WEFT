@@ -77,6 +77,8 @@ uncertain or failed shutdown before backup, restore or update.
 
 Review the target release notes and choose all Discord scopes already in use. Keep the original deployment directory, private settings, Compose project name and PostgreSQL volume. Replace the three release files in that directory with the target release's `compose.yaml`, `.env.example` and `deploy.sh`, using the [release download procedure](Installation-and-Setup#prepare-the-checkout-and-configuration) with the target tag. Keep your existing `.env`. If you use a custom project name or settings file, pass the same `--project-name NAME` and `--env-file FILE` values on each invocation.
 
+Before updating, reconcile `WEFT_IMAGE` in your shell and private settings file. To use the new release default, remove its old assignment from that file and run `unset WEFT_IMAGE` in the same shell you will use for deployment. To select an image explicitly, use the intended tag or digest. An exported shell value takes precedence over the file, so unset it if the file should select the image. Keep the other private settings and the generated `compose.override.yaml`.
+
 ```sh
 bash deploy.sh update --global
 ```
@@ -118,7 +120,9 @@ Compose auto-discovers `compose.override.yml`, `docker-compose.override.yml`, an
 
 ### When shutdown evidence is unavailable
 
-The running old container needs `LOG_LEVEL=info`, `debug`, or `trace` and a logging driver readable through `docker logs`. Editing settings does not change a running container. Record its old image ID and schedule maintenance before updating. Use the normal stop and available operational evidence to verify termination. Investigate any unverified stop first. If you recreate the old app to repair logging, keep the existing database, use the **same old image**, and follow the gated startup below. Rerun the update after readiness is confirmed.
+The running old container needs `LOG_LEVEL=info`, `debug`, or `trace` and a logging driver readable through `docker logs`. Editing settings does not change a running container. Record its old image ID and schedule maintenance before updating. Use the normal stop and available operational evidence to verify termination. Investigate any unverified stop first. If `.weft-deploy.pending` exists, keep the original container and record. Recreating the old app changes the container ID and cannot complete the pending update. Follow [the pending-operation recovery steps](#return-to-routine-operations).
+
+If no operation is pending, such as after a check rejected the update before stopping the app, keep the existing database and use the **same old image** and the gated startup below to recreate the app with working logging. After verifying readiness, start a new update.
 
 ### When manual creation is necessary
 
@@ -135,11 +139,11 @@ If ownership cannot be proved, record `docker compose ps -a`, the PostgreSQL mou
 ### Return to routine operations
 
 1. While deployment is pending, avoid ordinary `docker compose start` and `up`. The existing container or the previous override can start the old release. Verify the original project, database, role, volume, target image and pre-update archive.
-2. If you already started a target app manually, disable its restart policy, identify it by container ID and stop it with the normal 45-second grace period. The original `setup` or `update` command requires exit code 0 and a readable `shutdown_completed` log from that container's latest execution. If the evidence is missing, keep the app stopped and retain its logs, the backup and the pending record. Do not restart the app to produce a replacement log. An unstarted target can be retried. After a failed launch, the script can also retry the exact execution it recorded stopping with restart disabled.
+2. If you already started a target app manually, disable its restart policy, identify it by container ID and stop it with the normal 45-second grace period. The original `setup` or `update` command requires exit code 0 and a readable `shutdown_completed` log from that container's latest execution. If the evidence is missing, keep the app stopped and retain its logs, the backup and the pending record. Do not restart the app to produce a replacement log. An unstarted target can be retried. After a failed launch, the script can also retry the exact execution it recorded stopping with restart disabled. If the script is forcibly terminated after readiness and before completion, that record may be absent. If the app's log level suppresses `shutdown_completed`, a later clean exit can still leave too little evidence to resume. Follow step 4 in that case.
 3. After the migration checkpoint, rerun the original `setup` or `update`. The script checks the stopped target image and complete migration history, verifies the original archive for updates, and reapplies the original registration scopes. It checks readiness, enables restart, updates the pin and clears the pending record.
 4. If those checks block resumption, preserve the private record and archive. Recover the original evidence or use a separately identified restore target. If retiring the original project, wait for the prior operation and one-off containers to finish and verify the replacement before archiving the old record, configuration and backups privately under the original project name. Do not erase a pending record to bypass the checks.
 
-For a manual restore with no pending operation, verify the restored project, database, volume and matching image, then confirm migration, registration and protected backup storage. Follow [gated startup](#when-manual-creation-is-necessary). After readiness, set `docker update --restart=unless-stopped POSTGRES_CONTAINER_ID` for the verified PostgreSQL container and confirm both restart policies with `docker inspect`. If the pin needs to change, compare the running app's `.Image` with the recorded target image ID, then atomically write the following private `compose.override.yaml` in the deployment directory. Preserve any custom override before proceeding.
+For a manual restore with no pending operation, verify the restored project, database, volume and matching image, then confirm migration, registration and protected backup storage. Follow [gated startup](#when-manual-creation-is-necessary). After readiness, set `docker update --restart=unless-stopped POSTGRES_CONTAINER_ID` for the verified PostgreSQL container and confirm both restart policies with `docker inspect`. If the pin needs to change, compare the running app's `.Image` with the recorded target image ID, then atomically write the following private `compose.override.yaml` in the deployment directory. Run this with the deployment idle. If an override conflicts, review and move it yourself before retrying.
 
 ```bash
 # Record the verified image ID from docker inspect --format '{{.Image}}' APP_CONTAINER_ID.
@@ -147,11 +151,31 @@ image_id='sha256:REPLACE_WITH_VERIFIED_ID'
 (
   set -e
   [[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]]
+  refuse() { printf '%s\n' "$*" >&2; exit 1; }
+  exec 9< .
+  flock -n 9 || refuse 'Wait for the active deployment operation to finish.'
+  [[ ! -e .weft-deploy.pending && ! -L .weft-deploy.pending ]] ||
+    refuse 'A pending deployment record exists. Follow the pending-operation recovery procedure.'
+
+  override=compose.override.yaml
+  header='# Generated by WEFT deploy.sh. Keep this file with the deployment.'
+  for alternate in compose.override.yml docker-compose.override.yml docker-compose.override.yaml; do
+    [[ ! -e $alternate && ! -L $alternate ]] || refuse "Compose can auto-select $alternate. Review or move it before retrying."
+  done
+  [[ ! -L $override ]] || refuse "$override must not be a symbolic link."
+  if [[ -e $override ]]; then
+    [[ -f $override ]] || refuse "$override is not a regular file."
+    mapfile -t pinned < "$override"
+    [[ ${#pinned[@]} == 4 && ${pinned[0]} == "$header" && ${pinned[1]} == services: &&
+      ${pinned[2]} == '  app:' && ${pinned[3]} =~ ^'    image: 'sha256:[0-9a-f]{64}$ ]] ||
+      refuse "A custom $override exists. Review or move it before retrying."
+  fi
+
   umask 077
   file=$(mktemp .weft-deploy.tmp.XXXXXX)
-  printf '%s\nservices:\n  app:\n    image: %s\n' \
-    '# Generated by WEFT deploy.sh. Keep this file with the deployment.' "$image_id" > "$file"
-  mv -T -- "$file" compose.override.yaml
+  trap 'rm -f -- "$file"' EXIT
+  printf '%s\nservices:\n  app:\n    image: %s\n' "$header" "$image_id" > "$file"
+  mv -T -- "$file" "$override"
 )
 ```
 

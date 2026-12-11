@@ -732,10 +732,13 @@ weft_dev() {
   docker compose --project-name weft-dev --env-file /absolute/private/path/dev.conf \
     -f compose.yaml -f compose.build.yaml "$@"
 }
-weft_dev build app
-weft_dev up -d --wait postgres
-weft_dev run --rm --no-deps app node dist/migrate.js
+weft_dev build app &&
+  weft_dev up -d --wait --wait-timeout 120 postgres &&
+  weft_dev exec -T postgres pg_isready -t 1 -h postgres -p 5432 &&
+  weft_dev run --rm --no-deps app node dist/migrate.js
 ```
+
+Compose health uses a Unix socket, which can become available during PostgreSQL initialization. If the TCP probe fails, retry it once initialization finishes and run the migration only after the probe succeeds.
 
 If running WEFT against a development Discord app, register explicitly with the same image and start the app only after preparation succeeds. Use `weft_dev run --rm --no-deps app node dist/deploy-commands.js` with `DISCORD_GUILD_ID` in `dev.conf`, or append `--global` to select Global explicitly. Use a dedicated development Discord application and disposable data. `weft_dev up -d --wait --no-build app` starts the prepared image.
 
@@ -751,7 +754,7 @@ bash test/deployment/docker.sh weft-deployment-verification:local
 
 ## Production migration operations
 
-Standard deployments use `bash deploy.sh setup` and one explicit `bash deploy.sh update` with the intended registration scopes. See the [Operations guide](wiki/Operations.md#upgrade-in-order) for release selection, checked backups, migration from a source build and failure recovery. The manual commands below apply to an already identified project and verified image. For a source build or restore drill, substitute the explicit Compose invocation from the previous section for each command. For a failed image deployment, keep the generated override and pending record and retry the original command. For manual creation after verification, use the [readiness and restart-policy gate](wiki/Operations.md#when-manual-creation-is-necessary).
+Standard deployments use `bash deploy.sh setup` and one explicit `bash deploy.sh update` with the intended registration scopes. See the [Operations guide](wiki/Operations.md#upgrade-in-order) for release selection, checked backups, migration from a source build and failure recovery. The manual initial-provisioning example below uses the `weft_restore` invocation from [restore preflight](#restore-preflight-and-clean-restore) with the new deployment's verified project, settings and image ID. Use that invocation through app startup or use the [source-build procedure](#source-builds-with-compose) for a local build. For a failed image deployment, keep the generated override and pending record and retry the original command. For manual creation after verification, use the [readiness and restart-policy gate](wiki/Operations.md#when-manual-creation-is-necessary).
 
 Migration generation (`corepack pnpm db:generate`) is a development operation. The
 `corepack pnpm db:migrate` command uses Drizzle Kit from a source checkout with development
@@ -763,24 +766,16 @@ point and its committed `drizzle/` SQL and journal. It needs only `DATABASE_HOST
 For an initial deployment:
 
 1. Prepare the production environment and obtain or build the WEFT release image.
-2. Make PostgreSQL available. With Compose, start the database using `docker compose up -d postgres`.
-3. Run exactly one WEFT migration process against the database:
+2. Start PostgreSQL and wait for Compose health using `weft_restore up -d --wait --wait-timeout 120 postgres`. Confirm it succeeds.
+3. Check TCP and run exactly one WEFT migration process only after the probe succeeds:
 
    ```sh
-   docker compose run --rm --no-deps app node dist/migrate.js
+   weft_restore exec -T postgres pg_isready -t 1 -h postgres -p 5432 &&
+     weft_restore run --rm --no-deps app node dist/migrate.js
    ```
 
-4. Confirm the command exits successfully before the [gated app startup](wiki/Operations.md#when-manual-creation-is-necessary).
+4. Confirm the command exits successfully, then use the same Compose invocation for the [gated app startup](wiki/Operations.md#when-manual-creation-is-necessary).
 5. Check `/health/ready`. Deploy Discord commands separately where required.
-
-For an upgrade:
-
-1. Obtain or build the new WEFT release and review its migration requirements.
-2. Stop the currently running WEFT application. Keep PostgreSQL available.
-3. Run the new release's explicit production migration command shown above.
-4. Confirm migration success. If migration fails, do not start the new application.
-5. Start the new WEFT application and check `/health/ready`.
-6. Deploy Discord commands separately where required.
 
 Compose configuration changes do not automatically update existing containers; the app container
 must be recreated to apply the 45-second stop grace period. When first applying this setting, do
@@ -901,15 +896,39 @@ target database and role, source WEFT release, and target WEFT release. A backup
 release must not be restored for an older application release; downgrades are unsupported. Review
 external Discord effects since the backup before choosing to restore (see below).
 
-From the target checkout, before any destructive command:
+Dropping and recreating the database changes its OID. A pending `setup` or `update`
+requires the original database identity, even if an archive contains the same data. Preserve the
+original record, database and volume. If recovery requires a restore during a pending operation,
+use a [separate restore target](wiki/Backup-and-Recovery.md#private-storage-and-restore-drills)
+with its own directory, Compose project, volume and available host database port.
+
+Work from the verified target directory and set the project, absolute private settings path and
+full verified local image ID. A verified source build can also be selected by ID. Use this same
+Compose invocation for the restore, target migration and app creation. It reads only the target
+`compose.yaml`, so a retained override cannot select the old image. Confirm the selected images
+and archive contents before any destructive command.
 
 ```sh
+restore_dir=$PWD
+restore_project='weft-restore'
+restore_settings='/absolute/private/path/to/restore.conf'
+restore_image='sha256:REPLACE_WITH_VERIFIED_ID'
+
+weft_restore() {
+  WEFT_IMAGE="$restore_image" docker compose --project-directory "$restore_dir" \
+    --project-name "$restore_project" --env-file "$restore_settings" \
+    -f "$restore_dir/compose.yaml" "$@"
+}
+
+test "$(docker image inspect --format '{{.Id}}' "$restore_image")" = "$restore_image"
+weft_restore config --images
+
 backup_file='/absolute/private/path/to/weft-backup.dump'
 test -s "$backup_file"
-docker compose exec -T postgres pg_restore --list < "$backup_file"
-docker compose ps -a app
-docker compose ps postgres
-docker compose exec -T postgres sh -c 'printf "target database: %s; role: %s\n" "$POSTGRES_DB" "$POSTGRES_USER"'
+weft_restore exec -T postgres pg_restore --list < "$backup_file"
+weft_restore ps -a app
+weft_restore ps postgres
+weft_restore exec -T postgres sh -c 'printf "target database: %s; role: %s\n" "$POSTGRES_DB" "$POSTGRES_USER"'
 ```
 
 Check every command's result. Confirm the trusted, nonempty archive lists successfully; its source
@@ -917,12 +936,12 @@ and target release context is known; the Compose project, database, and role are
 PostgreSQL remains running. Then establish **one** of these app states before destructive restore:
 
 - **Previously running or started on this target:** If running, execute the stop block above,
-  including `docker compose stop -t 45 app`. Confirm the app is no longer running, exited with
+  using `weft_restore` for each Compose command, including `weft_restore stop -t 45 app`. Confirm the app is no longer running, exited with
   status 0, and logged `shutdown_completed` for **that** stop while PostgreSQL stayed running. If
   already stopped, confirm its actual last stop and matching completion log. An arbitrary older
   `shutdown_completed` does not confirm this operation.
 - **Never started on this target:** Confirm that no WEFT app container or process is running against
-  this database. `docker compose ps -a app` may show no container at all. No prior exit status or
+  this database. `weft_restore ps -a app` may show no container at all. No prior exit status or
   `shutdown_completed` log is expected. Do not start WEFT merely to create a shutdown log before
   restore.
 
@@ -937,9 +956,13 @@ preflight succeeds. Stop at the first failure; do not start WEFT with a missing 
 ```sh
 (
   set -e
-  docker compose exec -T postgres sh -c 'exec dropdb --no-password -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB"'
-  docker compose exec -T postgres sh -c 'exec createdb --no-password -U "$POSTGRES_USER" --maintenance-db=postgres --template=template0 --owner="$POSTGRES_USER" "$POSTGRES_DB"'
-  docker compose exec -T postgres sh -c 'exec pg_restore --no-password -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges --single-transaction' < "$backup_file"
+  if [ -e "$restore_dir/.weft-deploy.pending" ] || [ -L "$restore_dir/.weft-deploy.pending" ]; then
+    printf 'A pending deployment record exists. Use a separate restore target.\n' >&2
+    exit 1
+  fi
+  weft_restore exec -T postgres sh -c 'exec dropdb --no-password -U "$POSTGRES_USER" --maintenance-db=postgres "$POSTGRES_DB"'
+  weft_restore exec -T postgres sh -c 'exec createdb --no-password -U "$POSTGRES_USER" --maintenance-db=postgres --template=template0 --owner="$POSTGRES_USER" "$POSTGRES_DB"'
+  weft_restore exec -T postgres sh -c 'exec pg_restore --no-password -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges --single-transaction' < "$backup_file"
 )
 ```
 
@@ -971,7 +994,7 @@ long-running transaction can impose lock and resource costs.
 After successful restore, run this database-level check before migration:
 
 ```sh
-docker compose exec -T postgres sh -c 'exec psql -X -v ON_ERROR_STOP=1 --no-password -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+weft_restore exec -T postgres sh -c 'exec psql -X -v ON_ERROR_STOP=1 --no-password -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
 select current_database(), current_user;
 select count(*) as guild_settings_rows from public.guild_settings;
 select count(*) as drizzle_migration_rows from drizzle.__drizzle_migrations;
@@ -990,7 +1013,7 @@ Before app startup, run the target release's explicit WEFT migrations, even when
 same release:
 
 ```sh
-docker compose run --rm --no-deps app node dist/migrate.js
+weft_restore run --rm --no-deps app node dist/migrate.js
 ```
 
 For the same release this should be a successful no-op. A newer target release applies its
@@ -999,10 +1022,13 @@ database-level check above to inspect the resulting target schema. Run only one 
 The migration command does not connect to Discord or start pg-boss. Normal pg-boss startup later
 owns its own internal migration and compatibility behavior.
 
-Only after restore, database verification, and target-release migration all succeed, follow the [gated app startup](wiki/Operations.md#when-manual-creation-is-necessary) and check readiness:
+Only after restore, database verification, and target-release migration all succeed, follow the
+[gated app startup](wiki/Operations.md#when-manual-creation-is-necessary). Use the same
+`weft_restore` for each Compose command in the gate. Check that the created app's image ID equals
+`$restore_image` before starting it, then check readiness:
 
 ```sh
-docker compose exec -T app node -e "fetch('http://127.0.0.1:' + process.env.HEALTH_PORT + '/health/ready').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"
+weft_restore exec -T app node -e "fetch('http://127.0.0.1:' + process.env.HEALTH_PORT + '/health/ready').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"
 ```
 
 Then review normal startup recovery, reconciliation, and failure logs. Readiness confirms current
@@ -1032,12 +1058,29 @@ in an isolated, disposable PostgreSQL 18 Compose project with its own database v
 archive location, and credentials created solely for the drill. Use only disposable data and never
 point the drill at the normal development or production database. Do not start the Discord app.
 
-1. Create a uniquely named Compose project and a private, drill-only environment file for the
-   existing Compose settings. Confirm its project name, database, and role before any drop. Start
-   only PostgreSQL with `docker compose up -d postgres` in that project.
-2. Apply the explicit migration command shown above. Seed recognizable WEFT-owned data and, when
-   testing pg-boss recovery, initialize
-   pg-boss using its own library without starting Discord. Record representative row counts.
+1. Create a uniquely named Compose project and a private, drill-only settings file. Set the
+   `weft_restore` variables from [restore preflight](#restore-preflight-and-clean-restore) to the
+   drill directory, project, settings file and verified local image ID. For a source build, build
+   once for that drill project with the [source-build configuration](#source-builds-with-compose)
+   and use the resulting verified image ID. Check `weft_restore config --images` and start only PostgreSQL:
+
+   ```sh
+   weft_restore up -d --wait --wait-timeout 120 postgres
+   ```
+
+2. After Compose reports healthy, confirm the project's PostgreSQL container and dedicated volume.
+   Check TCP and apply the first WEFT migrations only after that check succeeds:
+
+   ```sh
+   weft_restore exec -T postgres pg_isready -t 1 -h postgres -p 5432 &&
+     weft_restore run --rm --no-deps app node dist/migrate.js
+   ```
+
+   If the socket is healthy while PostgreSQL is still initializing, retry the TCP check after
+   initialization finishes. Continue after migration succeeds. Seed recognizable WEFT-owned data
+   and, when testing pg-boss recovery, initialize pg-boss using its own library without starting
+   Discord. Record representative row counts.
+
 3. With the app stopped, run the backup block above using that project's Compose invocation. List
    the resulting archive and note whether its table of contents contains `pgboss`.
 4. Run the clean drop/create/restore block above against that same disposable project and archive.
@@ -1049,9 +1092,10 @@ point the drill at the normal development or production database. Do not start t
    the app. Remove the unique drill project and its volume, private archive, and temporary
    credentials after recording the results.
 
-Use the same backup and restore commands as production, substituting only the isolated Compose
-project invocation and private backup path. An actual restore drill establishes more than archive
-inspection, but still cannot prove future application readiness or Discord-state consistency.
+Use the same `weft_restore` invocation for every Compose command in the drill, including backup,
+restore, migration verification and cleanup. Confirm its project, database and role before any
+drop. An actual restore drill establishes more than archive inspection, but still cannot prove
+future application readiness or Discord-state consistency.
 
 ## Runtime dependency and license review
 
