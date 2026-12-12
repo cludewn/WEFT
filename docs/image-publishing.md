@@ -10,16 +10,19 @@ The `Container image` workflow builds the existing production Dockerfile for PRs
 PR jobs have only `contents: read`, never authenticate to GHCR, and never upload a release image.
 Ordinary branch pushes and tag pushes do not start this workflow.
 
-Publication starts only on `release: published` in `cludewn/WEFT`. Publishing a regular GitHub
-Release is the maintainer's approval to distribute that tag. Drafts and GitHub pre-releases cannot
-publish images. A regular `0.x.y` Release is eligible for image publication. The GitHub Release type
-is independent of API stability under [Semantic Versioning](https://semver.org/), where major
-version zero denotes initial development.
+The release verification starts only on `release: published` in `cludewn/WEFT`.
+Publishing a regular GitHub Release requests verification of that tag. The isolated publisher
+then waits for approval through the `ghcr-release` Environment. Drafts and GitHub pre-releases
+cannot publish images. A regular `0.x.y` Release is eligible for image publication. The GitHub
+Release type is independent of API stability under [Semantic Versioning](https://semver.org/),
+where major version zero denotes initial development.
 
-There is no additional environment approval gate. Before approving a release:
+Before publishing a GitHub Release:
 
 - Merge and review the workflow, including the independent CodeRabbit PR review required by
   Issue #163. Require passing repository CI, including PostgreSQL integration tests.
+- Verify the [release Environment settings](#configure-the-release-environment) and, for Issue #169,
+  record the [hosted transfer check](#temporary-hosted-transfer-check).
 - Ensure the release commit includes the workflow and is already reachable from `main`.
 - Use a `vX.Y.Z` tag with no leading zeroes, pre-release suffix, or build metadata. It must exactly
   equal `v` plus that commit's `package.json` version. The event SHA, checked-out commit, and resolved
@@ -48,13 +51,17 @@ the image build and probe; the existing CI workflow runs their standard checks.
 
 The offline probe checks `USER node`, the working directory, the default application command,
 Node.js 24, and readable, syntactically valid `dist/index.js`, `dist/migrate.js`, and
-`dist/deploy-commands.js`. It overrides the entrypoint, disables networking, and never imports or
-executes those files. It needs no Discord or database credentials. This is an artifact smoke check,
+`dist/deploy-commands.js`. It also checks that package manager links and installations are
+absent and that the retained license files are readable. It overrides the entrypoint, disables
+networking, and never imports or executes those files. It needs no Discord or database credentials. This is an artifact smoke check,
 not proof of application startup, dependency resolution, migration success, or Discord registration.
 
-Only a successful release verification uploads an image archive. A separate job with only
-`packages: write` downloads that exact artifact ID from the same run, checks the archive SHA-256,
-image ID, and OCI source/revision/version labels, then tags and pushes the already verified image.
+Only a successful release verification uploads an image archive. The separate publisher with
+`packages: write` waits for Environment approval. After approval, it requires a positive
+artifact ID in the downloader's safe integer range and a verification result from the current
+run attempt. It downloads that exact same-run artifact ID. The download fails on a mismatch when
+the artifact service supplies a digest. Before authentication, publishing always checks the tar
+SHA-256, image ID, event commit, and OCI source/revision/version/license labels.
 It does not check out source, install dependencies, build again, or run a container. PR artifacts
 cannot reach this job. Any earlier step failure prevents login and push. A registry/network failure
 during push can leave uploaded blobs or an already accepted manifest even if the job reports failure;
@@ -92,8 +99,106 @@ to full commit SHAs. Their official release tags and action manifests were check
 
 - `actions/checkout` v7.0.1: `3d3c42e5aac5ba805825da76410c181273ba90b1`
 - `actions/setup-node` v6.5.0: `249970729cb0ef3589644e2896645e5dc5ba9c38`
-- `actions/upload-artifact` v6.0.0: `b7c566a772e6b6bfb58ed0dc250532a479d7789f`
-- `actions/download-artifact` v7.0.0: `37930b1c2abaa49bbe596cd826c3c89aef350131`
+- `actions/upload-artifact` v7.0.2: `cf430e030ddbb5b0abf93d22962f4752f3646cd9`
+- `actions/download-artifact` v8.0.2: `9000827ccba6bdab643e8b6fd33ac0654aef8333`
+
+## Configure the release Environment
+
+A repository administrator must create and configure `ghcr-release` before any release uses this
+workflow. A workflow reference can create an Environment with no protection rules. Set up the
+required reviewers before enabling it for the release process.
+
+1. Open **Settings → Environments → ghcr-release**. Under **Deployment protection rules**,
+   choose **Required reviewers** and add the trusted reviewers who will inspect the release
+   artifact. GitHub requires approval from one listed reviewer. Enable **Prevent self-review**.
+   Disable **Allow administrators to bypass configured protection rules**.
+2. Under **Deployment branches and tags**, choose **Selected branches and tags**. Add a **Tag**
+   rule for the intended release tag or approved release tag pattern. Leave branch rules empty.
+   The workflow still enforces the stable tag syntax, upstream repository and main ancestry.
+3. After saving the protection rules, add the Environment variable
+   `WEFT_GHCR_REVIEW_GATE=required-reviewers`. Define it only in this Environment. The publisher
+   stops when the variable is missing or different, which also covers an unconfigured,
+   automatically created Environment. The variable records configuration intent. GitHub's
+   Required reviewers rule enforces the review.
+4. Reopen the Environment settings. Verify the reviewer list, self-review and bypass settings,
+   tag rule and variable. Check that the variable name has no organization- or repository-level
+   value. Before any approval, confirm the release workflow shows `publish` waiting for
+   `ghcr-release` review after `verify` succeeded. If review is unavailable or the publisher
+   does not wait, stop the release and correct the settings.
+
+The Environment uses no extra registry credentials. See
+[GitHub's Environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
+
+## Review the release artifact before approval
+
+1. Open the upstream **Container image** run for the release. On the latest attempt,
+   require successful `verify` and a waiting `publish` deployment. Read `verify`'s
+   **Image pending security review** summary. Record the run ID, attempt, source commit,
+   version tag, artifact ID, ZIP digest, tar SHA-256 and image ID. Confirm the source commit
+   agrees with the release event, the run, and the commit resolved by the intended release tag.
+2. Fetch the exact artifact ID with an account authorized to read Actions artifacts.
+   Confirm the API returns the same ID, run and commit, the name `verified-image-<attempt>`
+   and `expired: false`. Check the current run attempt too. For example, with the summary
+   values set as shell variables in a disposable review directory:
+
+   ```bash
+   set -euo pipefail
+   repo=cludewn/WEFT
+   gh api "repos/$repo/actions/runs/$run_id" > run.json
+   jq -e --arg attempt "$attempt" --arg sha "$source_sha" \
+     '.event == "release" and (.run_attempt | tostring) == $attempt and .head_sha == $sha' run.json
+   gh api "repos/$repo/actions/artifacts/$artifact_id" > artifact.json
+   jq -e --arg id "$artifact_id" --arg run "$run_id" --arg name "verified-image-$attempt"      --arg sha "$source_sha"      '(.id | tostring) == $id and (.workflow_run.id | tostring) == $run and
+      .workflow_run.head_sha == $sha and .name == $name and .expired == false' artifact.json
+   gh api "repos/$repo/actions/artifacts/$artifact_id/zip" > verified-image.zip
+
+   # zip_sha is the artifact ZIP SHA-256 from verify, if supplied.
+   if [[ -n "${zip_sha:-}" ]]; then
+     printf '%s  verified-image.zip\n' "${zip_sha#sha256:}" | sha256sum --check
+   fi
+   test "$(unzip -Z1 verified-image.zip)" = weft-image.tar
+   unzip -p verified-image.zip weft-image.tar > weft-image.tar
+   printf '%s  weft-image.tar\n' "$tar_sha" | sha256sum --check
+   ```
+
+   The remaining variables are `run_id`, `attempt`, `artifact_id`, `source_sha`
+   and `tar_sha`, all from the summary. See
+   [GitHub's artifact metadata and download endpoints](https://docs.github.com/en/rest/actions/artifacts).
+
+3. In an isolated Docker environment, load the verified tar and inspect `weft:validated`.
+   Require the expected image ID, `linux/amd64`, OCI source
+   `https://github.com/cludewn/WEFT`, revision equal to the verified commit, version equal
+   to the release tag, and license `MIT`. Run the offline probe if repeating runtime checks.
+   Use the tar as the scanner input with a current database. Record the build's resolved base
+   digest from the verify logs, installed package evidence, scanner and DB versions, and
+   findings and dispositions for this exact image. Reassess any changed dependencies and
+   residual findings against the [technical security record](pre-release-security.md).
+   Unresolved Critical or High findings require a technically justified decision before approval.
+4. Record the audit outcome with the run ID, attempt, artifact ID, tar SHA-256, image ID and
+   commit. Recheck that the run is still on the same attempt and the artifact has not expired.
+   Only then use **Review deployments → ghcr-release → Approve and deploy** and reference the
+   audit evidence in the approval. Reject if identity or evidence is incomplete. See
+   [GitHub's review instructions](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/review-deployments).
+
+A one-day artifact expiry, failed identity check, replaced artifact, rebuild, or new attempt
+invalidates the approval evidence. Use **Re-run all jobs** and repeat verification and auditing
+with the new artifact. A publish-only retry can inherit outputs from a prior attempt. The
+publisher rejects those outputs, even if the old artifact is still downloadable.
+
+## Temporary hosted transfer check
+
+For Issue #169, run **Container image artifact transfer check** on a PR to `main` containing
+[`image-transfer-check.yml`](../.github/workflows/image-transfer-check.yml). The first job builds
+the same runtime target and uploads a real tar using the production pins and artifact settings.
+The second job has no `GITHUB_TOKEN` permissions. It verifies current-attempt same-run transfer
+by ID, tar SHA-256, image ID, event commit and OCI labels. It checks that a nonexistent ID is
+rejected, a malformed ID stops before download, and an incorrect tar SHA-256 fails the checksum.
+
+Review the hosted logs for the actual missing-ID failure, a skipped malformed-ID download and
+a successful positive transfer. A network or artifact service failure in the missing-ID step
+does not count as proof of ID rejection. Retain the run link and attempt as hosted evidence.
+Remove the temporary workflow and `test/unit/image-transfer-workflow.test.ts` after confirmation.
+This check neither requests a deployment Environment nor runs the publisher.
 
 ## Inspecting the image and its origin
 
@@ -122,8 +227,10 @@ cryptographic provenance attestations. No signing or OIDC/attestation permission
 Use the recorded `ghcr.io/cludewn/weft@sha256:...` reference when an immutable image identity is needed;
 version tags can still be overwritten by an authorized registry writer.
 
-The initial workflow builds only `linux/amd64` on the GitHub-hosted Ubuntu runner. Base image tags
-remain as specified by the existing Dockerfile; rebuilding the same source can change the image.
+The workflow builds `linux/amd64` on the GitHub-hosted Ubuntu runner. The Dockerfile pins the
+official Node base by digest. A rebuild can still differ because the runtime resolves targeted APT
+updates at build time and the release run supplies its own labels. Use the image produced by the
+actual release run for the checks in the [pre-release security review](pre-release-security.md).
 
 ## Failure and first-publication checks
 
@@ -149,10 +256,10 @@ but a later summary step failed. Before confirming that image as available:
 Preserve the existing tag and digest; do not delete or republish them as routine recovery. If the
 published image is wrong, prepare a corrected version through the normal review process.
 
-When absence is explicitly confirmed, rerun the original failed workflow; if the one-day image
-artifact has expired, rerun all jobs. Rerunning all jobs rebuilds, but publication still requires
-the same absence check. Authentication, transport, or unexpected-response failures require diagnosis
-and a new check; they are never permission to push. A failure during push leaves the outcome uncertain
+When absence is explicitly confirmed and the failure has been addressed, use **Re-run all jobs**
+on the original release workflow. The new attempt rebuilds and uploads a new artifact for a fresh
+security review. The release still requires the same tag-absence check. Authentication, transport,
+or unexpected-response failures require diagnosis and a new check. A failure during push leaves the outcome uncertain
 until the registry is inspected. Do not move a release tag to repair a version mismatch.
 
 This protection applies to runs whose release commit contains this guard. A rerun retains the

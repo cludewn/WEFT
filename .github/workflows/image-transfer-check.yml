@@ -1,0 +1,193 @@
+# Temporary. Remove after recording a successful GitHub-hosted run for Issue #169.
+name: Container image artifact transfer check
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/image-transfer-check.yml
+      - .github/workflows/image.yml
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
+      image-id: ${{ steps.archive.outputs.image-id }}
+      archive-sha: ${{ steps.archive.outputs.archive-sha }}
+      attempt: ${{ steps.archive.outputs.attempt }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Check out event commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Read the package version for the fixture label
+        id: version
+        run: echo "tag=v$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
+
+      - name: Record source revision
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build production image without registry credentials
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          IMAGE_VERSION: ${{ steps.version.outputs.tag }}
+        run: |
+          docker build --target runtime --tag weft:validated \
+            --label org.opencontainers.image.source=https://github.com/cludewn/WEFT \
+            --label "org.opencontainers.image.revision=$SOURCE_SHA" \
+            --label "org.opencontainers.image.version=$IMAGE_VERSION" \
+            --label org.opencontainers.image.licenses=MIT .
+
+      - name: Verify runtime image offline
+        run: bash scripts/verify-image.sh weft:validated
+
+      - name: Archive the verified release image
+        id: archive
+        run: |
+          docker save --output "$RUNNER_TEMP/weft-image.tar" weft:validated
+          {
+            printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
+            image_id=$(docker image inspect --format '{{.Id}}' weft:validated)
+            printf 'image-id=%s\n' "$image_id"
+            archive_sha=$(sha256sum "$RUNNER_TEMP/weft-image.tar" | cut -d ' ' -f 1)
+            printf 'archive-sha=%s\n' "$archive_sha"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload the verified release image
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/weft-image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          archive: true
+
+  transfer:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      IMAGE_TAG: ${{ needs.verify.outputs.tag }}
+      SOURCE_SHA: ${{ needs.verify.outputs.sha }}
+      IMAGE_ID: ${{ needs.verify.outputs.image-id }}
+      ARCHIVE_SHA: ${{ needs.verify.outputs.archive-sha }}
+    steps:
+      - name: Validate the artifact ID and verification attempt
+        id: artifact
+        env:
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
+          VERIFIED_ATTEMPT: ${{ needs.verify.outputs.attempt }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,15}$ ]] || (( ARTIFACT_ID > 9007199254740991 )); then
+            echo "The verified artifact ID must be a positive, safely representable integer." >&2
+            exit 1
+          fi
+          if [[ ! "$VERIFIED_ATTEMPT" =~ ^[1-9][0-9]*$ || "$VERIFIED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "Rerun all jobs and review the artifact from the new attempt." >&2
+            exit 1
+          fi
+          printf 'id=%s\n' "$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Download this run's verified image by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.artifact.outputs.id }}
+          path: ${{ runner.temp }}/verified-image
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Check the received archive and image identity
+        run: |
+          [[ "$IMAGE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$IMAGE_TAG" != v0.9.0
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          [[ "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$ARCHIVE_SHA" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$ARCHIVE_SHA" "$RUNNER_TEMP/verified-image/weft-image.tar" | sha256sum --check --status
+          docker load --input "$RUNNER_TEMP/verified-image/weft-image.tar"
+          test "$(docker image inspect --format '{{.Id}}' weft:validated)" = "$IMAGE_ID"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$IMAGE_ID")" = https://github.com/cludewn/WEFT
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE_ID")" = "$SOURCE_SHA"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE_ID")" = "$IMAGE_TAG"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.licenses"}}' "$IMAGE_ID")" = MIT
+
+      - name: Reject a missing artifact ID target
+        id: missing-artifact
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: "9007199254740991"
+          path: ${{ runner.temp }}/missing-image
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Validate a malformed artifact ID
+        id: malformed-id
+        continue-on-error: true
+        env:
+          ARTIFACT_ID: "1,2"
+          VERIFIED_ATTEMPT: ${{ needs.verify.outputs.attempt }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,15}$ ]] || (( ARTIFACT_ID > 9007199254740991 )); then
+            echo "The verified artifact ID must be a positive, safely representable integer." >&2
+            exit 1
+          fi
+          if [[ ! "$VERIFIED_ATTEMPT" =~ ^[1-9][0-9]*$ || "$VERIFIED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "Rerun all jobs and review the artifact from the new attempt." >&2
+            exit 1
+          fi
+          printf 'id=%s\n' "$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Try download only if malformed ID passed validation
+        id: malformed-download
+        if: steps.malformed-id.outcome == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.malformed-id.outputs.id }}
+          path: ${{ runner.temp }}/malformed-image
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Confirm the transfer failure paths
+        env:
+          MISSING_OUTCOME: ${{ steps.missing-artifact.outcome }}
+          MALFORMED_OUTCOME: ${{ steps.malformed-id.outcome }}
+          MALFORMED_DOWNLOAD_OUTCOME: ${{ steps.malformed-download.outcome }}
+        run: |
+          test "$MISSING_OUTCOME" = failure
+          test ! -e "$RUNNER_TEMP/missing-image/weft-image.tar"
+          test "$MALFORMED_OUTCOME" = failure
+          test "$MALFORMED_DOWNLOAD_OUTCOME" = skipped
+          prefix=0
+          if [[ "${ARCHIVE_SHA:0:1}" == 0 ]]; then prefix=1; fi
+          bad_sha="$prefix${ARCHIVE_SHA:1}"
+          if printf '%s  %s\n' "$bad_sha" "$RUNNER_TEMP/verified-image/weft-image.tar" | sha256sum --check --status; then
+            echo "The publisher's checksum check accepted the wrong SHA-256." >&2
+            exit 1
+          fi
+          echo "Rejected absent and malformed artifact IDs and a mismatched tar SHA-256."
