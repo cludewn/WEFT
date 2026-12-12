@@ -4,20 +4,15 @@
 
 Discordアプリの準備からWEFTの起動までを説明します。セルフホストには、ホスト、非公開設定、PostgreSQLデータ、バックアップの保守が必要です。
 
+公開イメージは現在 `linux/amd64` 向けです。ARM64 などでは[ソースビルド手順](https://github.com/cludewn/WEFT/blob/main/docs/development.md#source-builds-with-compose)を参照してください。
+
 <a id="prerequisites"></a>
 
 ## 稼働環境を用意する
 
-| 必要なもの                                        | 用途                                                                             |
-| ------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Gitと、導入する版のWEFTのソース一式               | Compose、ソース、対応するマイグレーションを用意します。                          |
-| Docker・Docker Compose                            | WEFTアプリ1台とPostgreSQL 18をビルド・実行します。                               |
-| ホストのNode.js 24とCorepack                      | コマンド登録ツールを実行します。pnpmは`package.json`に固定された版を使用します。 |
-| Discordアプリの管理とサーバーへの導入ができる権限 | ボットを作成し、必要なアクセスを付与します。                                     |
+Linux上でBash 4.4以降、Docker Engine、Docker Compose 2.24.4以降を使用します。スクリプトはutil-linuxの`flock`、GNU coreutilsの`cat`、`chmod`、`date`、`dirname`、`mkdir`、`mktemp`、`mv`、`rm`、`sha256sum`、`sleep`と、`grep`、`sed`を使用します。取得例には`curl`が必要です。導入先のローカルLinuxホストを指すDockerコンテキストを使ってください。
 
-同時に稼働するWEFTは1台です。1つのインスタンスで複数のDiscordサーバーに対応でき、設定はサーバーごとに保存されます。Web管理画面、DM操作、クラスタ運用、汎用モデレーション機能には対応しません。
-
-**Discordアプリの作成・導入→非公開設定→ビルド・PostgreSQL起動→マイグレーション→コマンド登録→WEFT起動→確認→サーバー設定**の順で進めます。
+同時に稼働するWEFTは1台です。1台で複数のDiscordサーバーに対応し、設定はサーバーごとに保存します。
 
 <a id="create-and-install-the-discord-application"></a>
 
@@ -44,85 +39,46 @@ Discordアプリの準備からWEFTの起動までを説明します。セルフ
 
 <a id="prepare-the-checkout-and-configuration"></a>
 
-## チェックアウトと非公開設定を準備する
+## リリースのファイルを取得し、非公開設定を準備する
 
-導入する版のWEFTのソース一式を用意してください。以降のコマンドは、`compose.yaml`、`package.json`、
-`.env.example`があるルートディレクトリで実行します。まず、コマンド登録に使うツールをインストールします。
-
-```sh
-corepack pnpm install --frozen-lockfile
-```
-
-チェックアウトのルートで、`.env.example`から非公開のローカル設定ファイルを作成します。
+専用ディレクトリを作り、そこで以下を実行します。例はv0.1.0用です。タグのファイルと`ghcr.io/cludewn/weft:v0.1.0`の両方が利用可能になってから実行してください。イメージが未公開の場合、セットアップは取得の段階で止まります。ソースからビルドする場合は[開発ドキュメント](https://github.com/cludewn/WEFT/blob/main/docs/development.md#source-builds-with-compose)を参照してください。
 
 ```sh
-umask 077
-cp -n .env.example .env
+curl -fLO https://raw.githubusercontent.com/cludewn/WEFT/v0.1.0/compose.yaml
+curl -fLO https://raw.githubusercontent.com/cludewn/WEFT/v0.1.0/.env.example
+curl -fLO https://raw.githubusercontent.com/cludewn/WEFT/v0.1.0/deploy.sh
+(umask 077; cp -n .env.example .env)
 chmod 600 .env
 ```
 
-`cp -n`は既存の`.env`を上書きしません。すでにファイルがある場合は、その設定を更新してください。
-非公開のエディターで`DATABASE_NAME`、`DATABASE_USER`、十分に強い`DATABASE_PASSWORD`を設定します。
-`DISCORD_TOKEN`と`DISCORD_APPLICATION_ID`には、先ほど取得したボットトークンとApplication IDを設定します。
-Guild範囲でコマンドを登録する場合だけ、`DISCORD_GUILD_ID`のコメントを外し、サーバーIDを設定してください。
-認証情報を含むファイルをコミットしたり、内容をIssueへ貼ったり、設定全体を出力したりしないでください。
-
-ホストとコンテナの接続先の違い・任意設定は、末尾の[設定リファレンス](#configuration-reference)を参照してください。非公開設定を終えてから次へ進みます。
+既存の`.env`は維持してください。強い`DATABASE_PASSWORD`、非公開の`DISCORD_TOKEN`、Discordの`DISCORD_APPLICATION_ID`を設定し、テンプレートの`DATABASE_NAME`と`DATABASE_USER`を確認します。詳細は[設定リファレンス](#configuration-reference)を参照してください。
 
 <a id="build-migrate-deploy-commands-and-start"></a>
-
-## ビルド・移行・登録・起動する
-
 <a id="build-and-migrate"></a>
+<a id="start-application"></a>
 
-### 1. イメージをビルドしてDBを移行する
-
-順番に実行し、各コマンドの成功を確認してから次へ進んでください。
-
-非公開設定の準備後、チェックアウトのルートで実行します。
+## 一括セットアップを実行する
 
 ```sh
-docker compose build app
-docker compose up -d postgres
-docker compose run --rm app node dist/migrate.js
+bash deploy.sh setup
+docker compose ps
 ```
 
-マイグレーションは、WEFTに必要なデータベース構造を更新する処理です。正常終了を確認してからアプリを起動し、
-同じDBで複数のマイグレーションを並行実行しないでください。通常起動ではWEFTのテーブルを移行しません。
-イメージには実行プログラムと対応するSQLが含まれるため、実行用コンテナへ移行用ツールを追加する必要はありません。
+セットアップはイメージの明示的な取得、PostgreSQLの起動確認、マイグレーション、コマンド登録、アプリ起動、readiness確認を行います。一時的に失敗した場合は原因を解消し、同じセットアップコマンドを再実行します。未完了セットアップの記録と一致しない既存プロジェクトやボリュームには[更新または復旧の手順](Operations-ja#upgrade-in-order)を使います。
 
 <a id="register-commands"></a>
 
-### 2. Discordコマンドを登録する
+## コマンド登録の範囲を選ぶ
 
-通常運用や複数サーバーでの利用にはGlobal登録を推奨します。`DISCORD_GUILD_ID`は不要です。チェックアウトのルートで、Node.js 24を使って先ほど作成した非公開の`.env`を読み込み、コマンドを登録します。
-
-```sh
-node --env-file=.env --import tsx src/deploy-commands.ts --global
-```
-
-開発用や特定サーバーだけへの登録には、`DISCORD_GUILD_ID`のコメントを外して設定し、Guild登録を使用します。`--global`を省略した場合のCLIの既定動作は、従来どおりGuild登録です。
+既定はGlobal登録なので、サーバーIDの設定は不要です。指定したサーバーだけに登録する場合は、サーバーIDを明示します。
 
 ```sh
-node --env-file=.env --import tsx src/deploy-commands.ts
+bash deploy.sh setup --guild 123456789012345678
 ```
 
-登録範囲はコマンドを利用できる範囲を決めます。`DISCORD_GUILD_ID`はBotの稼働先を制限しません。Global登録でも、各サーバーへのBot導入と、前述の適切な権限の付与が必要です。
+複数のサーバーに登録する場合は`--guild ID`を繰り返します。Globalにも登録する場合は`--global`を加えます。登録は選んだ範囲の定義だけを置き換えます。同名コマンドが重複する場合は両方の範囲を確認してください。登録範囲は利用者が使えるコマンドを制御します。Botは導入済みで権限を持つサーバーで稼働します。
 
-選択した登録範囲を上書きします。Guild範囲とGlobal範囲は独立しており、一方への登録で他方の既存コマンドは削除されません。同名コマンドが両範囲にあると、混乱や重複表示につながる可能性があります。アプリの再起動では登録されません。更新時は使用した各範囲で再登録してください。
-
-これらはホスト上で実行します。Composeのコンテナ内の環境変数は渡されないため、`--env-file`でチェックアウトの非公開ファイルを明示的に読み込みます。既存のホスト環境変数はファイルより優先されます。Guild登録には`DISCORD_TOKEN`、`DISCORD_APPLICATION_ID`、`DISCORD_GUILD_ID`が必要です。Global登録ではサーバーIDは不要です。コマンド登録ではPostgreSQLへ接続しません。
-
-必要なDiscord変数をホストの環境へ設定済みなら、代わりに`corepack pnpm commands:deploy`、Global範囲には`corepack pnpm run commands:deploy --global`を使用できます。同じ登録CLIを実行しますが、これらのpnpmコマンドは`.env`を**自動では読み込みません**。
-
-<a id="start-application"></a>
-
-### 3. WEFTを起動する
-
-```sh
-docker compose up -d app
-docker compose ps
-```
+セットアップと別に登録する場合は、検証済みの対象イメージを指定して`docker compose run --rm --no-deps app node dist/deploy-commands.js --global`を実行します。Guild登録では非公開設定に`DISCORD_GUILD_ID`を指定し、`--global`を省きます。通常起動ではコマンド定義を変更しません。
 
 <a id="verify-the-first-run"></a>
 
@@ -157,19 +113,20 @@ readinessは確認時点の稼働状態を示します。将来のAPI操作の�
 
 Docker Composeはチェックアウトの`.env`を変数の展開に使い、`compose.yaml`に定義された変数を各コンテナへ渡します。
 ホストのシェルですでにエクスポートされた変数がある場合は、その値が`.env`より優先されます。秘密情報を出力せず、設定の競合がないことを確認してください。
-ホストのNode.js・pnpmコマンドは`.env`を**自動では読み込みません**。環境管理ツールを使うか、コマンド登録の手順に記載した、ファイルを明示的に読み込む方法を使います。
+ホストのNode.js・pnpmコマンドは`.env`を**自動では読み込みません**。開発ツールを使う場合は環境管理ツールまたはNode.jsの`--env-file`オプションで読み込みます。
 ComposeとNode.jsで共用する設定には、値を直接記述してください。Node.jsはCompose形式の`${...}`を展開しません。
 特殊文字を含む値は、[Composeのファイル構文](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/#env-file-syntax)と
 [Node.jsのファイル構文](https://nodejs.org/download/release/v24.11.0/docs/api/cli.html#--env-filefile)に従って引用符で囲みます。
 
-| 設定                                                                          | 設定する値・使用条件                                                                 |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| DATABASE_HOST、DATABASE_PORT、DATABASE_NAME、DATABASE_USER、DATABASE_PASSWORD | 必須です。ホストからは、対象DBのアドレスと1～65535のポートを指定します。             |
-| DATABASE_SSL                                                                  | 任意です。既定値はfalseで、trueでは証明書検証付きTLSが必要です。                     |
-| DISCORD_TOKEN、DISCORD_APPLICATION_ID                                         | 実行時に必須です。後者にはBot User IDではなくApplication IDを指定します。            |
-| DISCORD_GUILD_ID                                                              | Guild登録（CLIの既定動作）の場合だけ必須です。Global登録や通常起動では不要です。     |
-| LOG_LEVEL                                                                     | 任意です。既定値はinfoです。                                                         |
-| HEALTH_PORT                                                                   | 任意です。既定値は3000で、コンテナ内のヘルス監視用HTTPサーバーのポートを指定します。 |
+| 設定                                                                          | 設定する値・使用条件                                                                       |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| WEFT_IMAGE                                                                    | 任意のイメージ上書き。バージョンタグまたはSHA-256のリポジトリダイジェストを指定できます。  |
+| DATABASE_HOST、DATABASE_PORT、DATABASE_NAME、DATABASE_USER、DATABASE_PASSWORD | 必須です。ホストからは、対象DBのアドレスと1～65535のポートを指定します。                   |
+| DATABASE_SSL                                                                  | 任意です。既定値はfalseで、trueでは証明書検証付きTLSが必要です。                           |
+| DISCORD_TOKEN、DISCORD_APPLICATION_ID                                         | 実行時に必須です。後者にはBot User IDではなくApplication IDを指定します。                  |
+| DISCORD_GUILD_ID                                                              | 手動でGuild登録する場合に使用します。`deploy.sh`では`--guild ID`でサーバーIDを指定します。 |
+| LOG_LEVEL                                                                     | 任意です。既定値はinfoです。                                                               |
+| HEALTH_PORT                                                                   | 任意です。既定値は3000で、コンテナ内のヘルス監視用HTTPサーバーのポートを指定します。       |
 
 `DATABASE_SSL`、`LOG_LEVEL`、`HEALTH_PORT`は、`.env`でコメントアウトしたままで上記の既定値を使用できます。
 通常運用では`TEST_DATABASE_*`は不要です。PostgreSQL統合テストでは、`TEST_DATABASE_HOST`、`TEST_DATABASE_PORT`、

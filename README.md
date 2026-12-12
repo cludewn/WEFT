@@ -34,106 +34,32 @@ For feature guides, commands, configuration, updates, backup, and recovery, see 
 
 ## Getting started
 
-Deploy WEFT from a complete source checkout using Docker Compose, with one active application instance and PostgreSQL 18.
-One WEFT instance can serve multiple Discord servers, with configuration stored separately for each server.
+Use one WEFT instance on a Linux host with Docker Engine and Compose 2.24.4 or newer.
 
-Requirements:
+Published images currently target `linux/amd64`. On ARM64 or another architecture, see [building from source](docs/development.md#source-builds-with-compose).
 
-- Git, Docker, and Docker Compose.
-- Node.js 24 and Corepack on the host. Use the pnpm version pinned in `package.json`.
-- Permission to manage a Discord application and install it into the target server.
-
-These steps are for a first installation. Run commands in order and confirm that each succeeds before continuing. Detailed setup and maintenance instructions are available in the [Wiki guides](#documentation).
-
-### 1. Set up the Discord application
-
-1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications). Record its Application ID and obtain the bot token through the Bot settings.
-2. Configure Guild Install and use the Discord Provided Link with the `bot` and `applications.commands` scopes in Default Install Settings.
-3. Grant View Channels, Manage Threads, Send Messages, Send Messages in Threads, Read Message History, and Embed Links. Do not grant Administrator.
-4. Enable Message Content Intent under Bot → Privileged Gateway Intents, then install the application into the target server.
-
-### 2. Obtain the source and configure WEFT
-
-Clone the repository's development branch, `main`:
+1. [Create and install the Discord application](https://github.com/cludewn/WEFT/wiki/Installation-and-Setup#create-and-install-the-discord-application).
+2. In a dedicated deployment directory, download `compose.yaml`, `.env.example`, and `deploy.sh` for the same release. The commands below select v0.1.0. Wait for the release files and its matching public GHCR image to be available.
+3. Create a private `.env`, set the PostgreSQL password, Discord bot token and Application ID, and review the database name and role.
 
 ```sh
-git clone --branch main https://github.com/cludewn/WEFT.git
-cd WEFT
-```
-
-For a published release, choose its Git tag from [Releases](https://github.com/cludewn/WEFT/releases) and check it out **before installing dependencies**. Replace `REPLACE_WITH_PUBLISHED_TAG` below with that exact tag. Use only a tag from an existing published release; if none is available, `main` is available for development.
-
-```sh
-git fetch --tags origin
-git checkout --detach 'refs/tags/REPLACE_WITH_PUBLISHED_TAG'
-```
-
-To use development `main`, skip the tag checkout. Once you have selected the source version, install the host-side dependencies:
-
-```sh
-corepack pnpm install --frozen-lockfile
-```
-
-Run subsequent commands from the checkout root. Create private settings from [`.env.example`](.env.example):
-
-```sh
-umask 077
-cp -n .env.example .env
+curl -fLO https://raw.githubusercontent.com/cludewn/WEFT/v0.1.0/compose.yaml
+curl -fLO https://raw.githubusercontent.com/cludewn/WEFT/v0.1.0/.env.example
+curl -fLO https://raw.githubusercontent.com/cludewn/WEFT/v0.1.0/deploy.sh
+(umask 077; cp -n .env.example .env)
 chmod 600 .env
 ```
 
-`cp -n` preserves an existing `.env`. Edit the file to set `DATABASE_NAME`, `DATABASE_USER`, a strong `DATABASE_PASSWORD`, `DISCORD_TOKEN`, and `DISCORD_APPLICATION_ID`. For Guild command registration only, uncomment `DISCORD_GUILD_ID` and set it to the target server ID. Keep the file private and do not commit it.
-
-Leave `DATABASE_SSL`, `LOG_LEVEL`, and `HEALTH_PORT` commented out to use their defaults (`false`, `info`, and `3000`). `TEST_DATABASE_*` settings are unnecessary for normal operation. PostgreSQL integration tests require all six test settings explicitly, including `TEST_DATABASE_SSL` (no default), and a dedicated test database; never use a production database. Host and container connection details are covered in the [configuration reference](https://github.com/cludewn/WEFT/wiki/Installation-and-Setup#configuration-reference).
-
-### 3. Build the image and run database migrations
+Use a private editor for `.env`. The copy command preserves an existing file. Then run:
 
 ```sh
-docker compose build app
-docker compose up -d postgres
-docker compose run --rm app node dist/migrate.js
-```
-
-**Confirm that the migration succeeds before continuing.** If it fails, do not start the application; investigate the failure first.
-
-### 4. Register Discord commands
-
-Global registration is recommended for normal operation, including use across multiple servers. It does not require `DISCORD_GUILD_ID`. Run this command on the host; host-side Node.js and pnpm commands do not load `.env` automatically, so it is loaded explicitly:
-
-```sh
-node --env-file=.env --import tsx src/deploy-commands.ts --global
-```
-
-For development or registration limited to a specific server, uncomment and set `DISCORD_GUILD_ID`, then use Guild registration. The CLI still defaults to Guild scope when `--global` is omitted:
-
-```sh
-node --env-file=.env --import tsx src/deploy-commands.ts
-```
-
-Registration scope controls command availability; `DISCORD_GUILD_ID` does not restrict where the bot runs. Global registration still requires installing the bot into each server and granting the appropriate permissions above.
-
-Global and Guild registrations are independent: registering one scope does not delete existing commands in the other. Commands with the same name in both scopes can cause confusion or duplicate entries.
-
-Application startup does not register commands, so complete this step before starting WEFT.
-
-### 5. Start WEFT and verify operation
-
-```sh
-docker compose up -d app
+bash deploy.sh setup
 docker compose ps
 ```
 
-The health port is not published to the host. Check readiness inside the app container:
+Setup registers Global commands by default. Resolve a temporary failure and rerun the same command. When it reports readiness, try `/config show` as an authorized administrator. For routine maintenance, use `docker compose stop -t 45 app` and `docker compose start app` while PostgreSQL stays running.
 
-```sh
-docker compose exec -T app node -e "
-  fetch('http://127.0.0.1:' + (process.env.HEALTH_PORT ?? '3000') + '/health/ready')
-    .then(r => process.exit(r.status === 200 ? 0 : 1))
-    .catch(() => process.exit(1))
-"
-```
-
-Confirm exit code 0, then run `/config show` in Discord as a member with Manage Server and check that the bot responds.
+For an update, keep your existing directory, `.env`, and generated `compose.override.yaml`. Obtain the target release's three files and review its notes. To use the new image default, remove any stale `WEFT_IMAGE` entry from the private settings and run `unset WEFT_IMAGE` in the deployment shell. To select an image explicitly, set `WEFT_IMAGE` to the intended tag or digest and check that a shell override does not take precedence. If you use Global commands, run `bash deploy.sh update --global`. See the [Operations guide](https://github.com/cludewn/WEFT/wiki/Operations#upgrade-in-order) for Guild scope, source-build migration, and failure recovery.
 
 ## Security
 
