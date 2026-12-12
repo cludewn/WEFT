@@ -763,7 +763,7 @@ point and its committed `drizzle/` SQL and journal. It needs only `DATABASE_HOST
 `DATABASE_NAME`, `DATABASE_USER`, `DATABASE_PASSWORD`, and optionally `DATABASE_SSL` (default
 `false`). It does not load `.env` or require Discord, health, or logging settings.
 
-For an initial deployment:
+For a manual initial production deployment:
 
 1. Prepare the production environment and obtain or build the WEFT release image.
 2. Start PostgreSQL and wait for Compose health using `weft_restore up -d --wait --wait-timeout 120 postgres`. Confirm it succeeds.
@@ -776,6 +776,7 @@ For an initial deployment:
 
 4. Confirm the command exits successfully, then use the same Compose invocation for the [gated app startup](wiki/Operations.md#when-manual-creation-is-necessary).
 5. Check `/health/ready`. Deploy Discord commands separately where required.
+6. After readiness succeeds, use the same `weft_restore` invocation to identify the PostgreSQL container mounted to the verified database volume and the app container checked during startup. Follow the [restart-policy instructions in the manual restore paragraph](wiki/Operations.md#return-to-routine-operations) to set `unless-stopped` on the verified PostgreSQL container and confirm both containers use that policy with `docker inspect`.
 
 Compose configuration changes do not automatically update existing containers; the app container
 must be recreated to apply the 45-second stop grace period. When first applying this setting, do
@@ -1030,6 +1031,12 @@ Only after restore, database verification, and target-release migration all succ
 ```sh
 weft_restore exec -T app node -e "fetch('http://127.0.0.1:' + process.env.HEALTH_PORT + '/health/ready').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))"
 ```
+
+For a production restore, after readiness succeeds, use the same `weft_restore` invocation to identify
+the PostgreSQL container mounted to the verified restore volume and the app container checked
+during startup. Follow the manual restore paragraph in
+[Operations](wiki/Operations.md#return-to-routine-operations) to set `unless-stopped` on the
+verified PostgreSQL container and confirm both containers use that policy with `docker inspect`.
 
 Then review normal startup recovery, reconciliation, and failure logs. Readiness confirms current
 application conditions, not Discord-state consistency.
