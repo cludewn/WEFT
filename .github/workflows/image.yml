@@ -31,6 +31,7 @@ jobs:
       sha: ${{ steps.source.outputs.sha }}
       image-id: ${{ steps.archive.outputs.image-id }}
       archive-sha: ${{ steps.archive.outputs.archive-sha }}
+      attempt: ${{ steps.archive.outputs.attempt }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Check out event commit
@@ -96,19 +97,43 @@ jobs:
         id: archive
         run: |
           docker save --output "$RUNNER_TEMP/weft-image.tar" weft:validated
-          echo "image-id=$(docker image inspect --format '{{.Id}}' weft:validated)" >> "$GITHUB_OUTPUT"
-          echo "archive-sha=$(sha256sum "$RUNNER_TEMP/weft-image.tar" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          {
+            printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
+            image_id=$(docker image inspect --format '{{.Id}}' weft:validated)
+            printf 'image-id=%s\n' "$image_id"
+            archive_sha=$(sha256sum "$RUNNER_TEMP/weft-image.tar" | cut -d ' ' -f 1)
+            printf 'archive-sha=%s\n' "$archive_sha"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload the verified release image
         if: github.event_name == 'release'
         id: upload
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verified-image-${{ github.run_attempt }}
           path: ${{ runner.temp }}/weft-image.tar
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+          archive: true
+
+      - name: Record the release image for security review
+        if: github.event_name == 'release'
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+          ARCHIVE_SHA: ${{ steps.archive.outputs.archive-sha }}
+          IMAGE_ID: ${{ steps.archive.outputs.image-id }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          IMAGE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          {
+            printf '### Image pending security review\n\n'
+            printf -- '- Run ID: %s\n- Attempt: %s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf -- '- Artifact ID: %s\n- Artifact ZIP SHA-256: %s\n' "$ARTIFACT_ID" "$ARTIFACT_DIGEST"
+            printf -- '- Tar SHA-256: %s\n- Image ID: %s\n' "$ARCHIVE_SHA" "$IMAGE_ID"
+            printf -- '- Source commit: %s\n- Version tag: %s\n' "$SOURCE_SHA" "$IMAGE_TAG"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: verify
@@ -118,6 +143,7 @@ jobs:
       !github.event.release.prerelease && needs.verify.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: ghcr-release
     permissions:
       packages: write
     env:
@@ -127,18 +153,45 @@ jobs:
       ARCHIVE_SHA: ${{ needs.verify.outputs.archive-sha }}
     steps:
       # No source checkout, dependency installation, build, or container execution in this job.
+      - name: Require the configured release environment
+        env:
+          REVIEW_GATE: ${{ vars.WEFT_GHCR_REVIEW_GATE }}
+        run: |
+          if [[ "$REVIEW_GATE" != required-reviewers ]]; then
+            echo "Configure the ghcr-release environment and its required reviewers before publishing." >&2
+            exit 1
+          fi
+
+      - name: Validate the artifact ID and verification attempt
+        id: artifact
+        env:
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
+          VERIFIED_ATTEMPT: ${{ needs.verify.outputs.attempt }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,15}$ ]] || (( ARTIFACT_ID > 9007199254740991 )); then
+            echo "The verified artifact ID must be a positive, safely representable integer." >&2
+            exit 1
+          fi
+          if [[ ! "$VERIFIED_ATTEMPT" =~ ^[1-9][0-9]*$ || "$VERIFIED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "Rerun all jobs and review the artifact from the new attempt." >&2
+            exit 1
+          fi
+          printf 'id=%s\n' "$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+
       - name: Download this run's verified image by artifact ID
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          artifact-ids: ${{ steps.artifact.outputs.id }}
           path: ${{ runner.temp }}/verified-image
           merge-multiple: true
+          digest-mismatch: error
 
       - name: Check archive integrity and image identity before authentication
         run: |
           [[ "$IMAGE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           test "$IMAGE_TAG" != v0.9.0
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
           [[ "$IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "$ARCHIVE_SHA" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  %s\n' "$ARCHIVE_SHA" "$RUNNER_TEMP/verified-image/weft-image.tar" | sha256sum --check --status
@@ -147,6 +200,7 @@ jobs:
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$IMAGE_ID")" = https://github.com/cludewn/WEFT
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE_ID")" = "$SOURCE_SHA"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE_ID")" = "$IMAGE_TAG"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.licenses"}}' "$IMAGE_ID")" = MIT
           docker tag "$IMAGE_ID" "ghcr.io/cludewn/weft:$IMAGE_TAG"
 
       - name: Authenticate with the job token and publish the verified image
