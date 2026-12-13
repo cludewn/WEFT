@@ -21,8 +21,7 @@ Before publishing a GitHub Release:
 
 - Merge and review the workflow, including the independent CodeRabbit PR review required by
   Issue #163. Require passing repository CI, including PostgreSQL integration tests.
-- Verify the [release Environment settings](#configure-the-release-environment) and, for Issue #169,
-  record the [hosted transfer check](#temporary-hosted-transfer-check).
+- Verify the [release Environment settings](#configure-the-release-environment).
 - Ensure the release commit includes the workflow and is already reachable from `main`.
 - Use a `vX.Y.Z` tag with no leading zeroes, pre-release suffix, or build metadata. It must exactly
   equal `v` plus that commit's `package.json` version. The event SHA, checked-out commit, and resolved
@@ -108,10 +107,18 @@ A repository administrator must create and configure `ghcr-release` before any r
 workflow. A workflow reference can create an Environment with no protection rules. Set up the
 required reviewers before enabling it for the release process.
 
-1. Open **Settings → Environments → ghcr-release**. Under **Deployment protection rules**,
-   choose **Required reviewers** and add the trusted reviewers who will inspect the release
-   artifact. GitHub requires approval from one listed reviewer. Enable **Prevent self-review**.
-   Disable **Allow administrators to bypass configured protection rules**.
+1. Open **Settings → Environments → ghcr-release**. Enable **Required reviewers** under
+   **Deployment protection rules** and list the trusted reviewers who will inspect the release
+   artifact. GitHub requires approval from one listed reviewer.
+
+   - If a sole maintainer starts the release and also approves it, list that maintainer as a
+     required reviewer and disable **Prevent self-review**. Record this approval as self-review.
+   - If a separate reviewer approves the release, **Prevent self-review** can be enabled to
+     require approval by someone other than the initiator. Record the separate reviewer's approval
+     as third-party review.
+
+   Disable **Allow administrators to bypass configured protection rules** in both cases.
+
 2. Under **Deployment branches and tags**, choose **Selected branches and tags**. Add a **Tag**
    rule for the intended release tag or approved release tag pattern. Leave branch rules empty.
    The workflow still enforces the stable tag syntax, upstream repository and main ancestry.
@@ -120,11 +127,12 @@ required reviewers before enabling it for the release process.
    stops when the variable is missing or different, which also covers an unconfigured,
    automatically created Environment. The variable records configuration intent. GitHub's
    Required reviewers rule enforces the review.
-4. Reopen the Environment settings. Verify the reviewer list, self-review and bypass settings,
-   tag rule and variable. Check that the variable name has no organization- or repository-level
-   value. Before any approval, confirm the release workflow shows `publish` waiting for
-   `ghcr-release` review after `verify` succeeded. If review is unavailable or the publisher
-   does not wait, stop the release and correct the settings.
+4. Reopen the Environment settings. Verify that **Required reviewers** is enabled, the reviewer
+   list and **Prevent self-review** match the approval process, and administrator bypass is
+   disabled. Verify the tag rule and variable. Check that the variable name has no organization-
+   or repository-level value. Before any approval, confirm the release workflow shows `publish`
+   waiting for `ghcr-release` review after `verify` succeeded. If review is unavailable or the
+   publisher does not wait, stop the release and correct the settings.
 
 The Environment uses no extra registry credentials. See
 [GitHub's Environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
@@ -185,20 +193,16 @@ invalidates the approval evidence. Use **Re-run all jobs** and repeat verificati
 with the new artifact. A publish-only retry can inherit outputs from a prior attempt. The
 publisher rejects those outputs, even if the old artifact is still downloadable.
 
-## Temporary hosted transfer check
+## Hosted transfer verification
 
-For Issue #169, run **Container image artifact transfer check** on a PR to `main` containing
-[`image-transfer-check.yml`](../.github/workflows/image-transfer-check.yml). The first job builds
-the same runtime target and uploads a real tar using the production pins and artifact settings.
-The second job has no `GITHUB_TOKEN` permissions. It verifies current-attempt same-run transfer
-by ID, tar SHA-256, image ID, event commit and OCI labels. It checks that a nonexistent ID is
-rejected, a malformed ID stops before download, and an incorrect tar SHA-256 fails the checksum.
-
-Review the hosted logs for the actual missing-ID failure, a skipped malformed-ID download and
-a successful positive transfer. A network or artifact service failure in the missing-ID step
-does not count as proof of ID rejection. Retain the run link and attempt as hosted evidence.
-Remove the temporary workflow and `test/unit/image-transfer-workflow.test.ts` after confirmation.
-This check neither requests a deployment Environment nor runs the publisher.
+Both `verify` and `transfer` passed on
+[Issue #169's GitHub-hosted run](https://github.com/cludewn/WEFT/actions/runs/49000959989),
+attempt 1, for [PR #170](https://github.com/cludewn/WEFT/pull/170) at
+`3a0019c4ea1dcd5b22f650ad56a0ee338ccbc2b1`.
+The same-run artifact transfer by ID passed, including the tar SHA-256, image ID, source
+commit and OCI label checks. The logs confirmed rejection of a nonexistent ID, a malformed
+ID before download and an incorrect tar SHA-256. Each release still requires review of its
+own artifact and approval through `ghcr-release`.
 
 ## Inspecting the image and its origin
 

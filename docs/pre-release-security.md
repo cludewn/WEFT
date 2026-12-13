@@ -213,7 +213,7 @@ image layers, environment variables, full build logs, or credentials.
   packaging and applicability decisions.
 - `licenses/` contains the original base/runtime license comparisons and the two WEFT license
   checksums. `probes/` contains the runtime transport result and the prior loopback
-  transfer result. The loopback run predates this follow-up's hosted test workflow.
+  transfer result from the original local review.
 
 All npm scans, Docker archives, Trivy findings and license hashes are from the original
 verification. The follow-up read the saved files and queried the four public upstream
@@ -349,22 +349,32 @@ exclusion. An earlier Trivy invocation was declined by automatic approval review
 image lookup could use an existing daemon. Subsequent scans specified remote-only or archive
 input and used a nonexistent Docker socket.
 
-## Follow-up verification
+## Local follow-up verification
 
 The two workflow contract suites passed all 91 tests, covering missing or malformed artifact IDs,
 stale verification attempts and parity between the production and temporary transfer workflows.
 Actionlint 1.7.12 with ShellCheck 0.12.0, format, lint, typecheck, Wiki validation and
 `git diff --check` passed. Local shell fixtures also rejected a missing setup marker, a wrong
 commit or tar digest before image loading, and a wrong license label before mock tagging.
-This verification did not build images or run the temporary workflow on GitHub.
+
+## GitHub-hosted verification
+
+At [PR #170](https://github.com/cludewn/WEFT/pull/170) head
+`3a0019c4ea1dcd5b22f650ad56a0ee338ccbc2b1`, CI / Verify, CI / Integration and Container image /
+verify passed. CodeRabbit reported zero findings and rated merge risk Minimal.
+
+Both Artifact transfer jobs, `verify` and `transfer`, passed on
+[run 49000959989](https://github.com/cludewn/WEFT/actions/runs/49000959989), attempt 1. The logs
+confirmed same-run transfer by ID and matching tar SHA-256, image ID, source commit and OCI labels.
+A nonexistent ID was rejected as missing, a malformed ID was rejected before download, and the
+tar checksum check rejected an incorrect SHA-256.
 
 ## Release verification still required
 
-The follow-up places the publish job in the `ghcr-release` GitHub Environment. Before an
-authorized release, configure and verify its protection rules, and record a successful run of the
-temporary read-only transfer workflow. Those GitHub checks are still pending. Review the linked
-PostgreSQL XML findings if any deployment exposes SQL/XML to users or other untrusted clients,
-and the Action bundle findings if the publisher receives broader inputs or permissions.
+Before an authorized release, configure and verify the `ghcr-release` GitHub Environment's
+protection rules. The hosted PR checks cover image verification and artifact transfer. Review
+the linked PostgreSQL XML findings if any deployment exposes SQL/XML to users or other untrusted
+clients, and the Action bundle findings if the publisher receives broader inputs or permissions.
 
 The Release event builds its own artifact. Use the
 [pre-publication security review procedure](image-publishing.md#review-the-release-artifact-before-approval)
