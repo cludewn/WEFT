@@ -1240,8 +1240,9 @@ Subsequent remediation superseded this exception for WEFT's application dependen
 [Issue #136](https://github.com/cludewn/WEFT/issues/136) / [PR #137](https://github.com/cludewn/WEFT/pull/137)
 updated undici to **6.28.1**, and
 [Issue #151](https://github.com/cludewn/WEFT/issues/151) / [PR #152](https://github.com/cludewn/WEFT/pull/152)
-updated it to **6.29.1**. The current lockfile resolves WEFT's application dependency paths to
-**undici 6.29.1**, with the application dependency findings addressed by those updates.
+updated it to **6.29.1**. Those updates resolved the affected application findings at the time.
+[The pre-release security review](pre-release-security.md) records the subsequent update to
+**undici 6.29.2** and the checks for the actual image.
 
 PR #152 separately accepted the residual risk of a vulnerable undici copy bundled with npm in the
 Node.js base image, which WEFT's normal execution paths do not use. That verification observed
@@ -1263,9 +1264,9 @@ Verify the final distribution, not only the source checkout:
 - Compare `/app/THIRD_PARTY_LICENSES.md` with the repository document. Preserve existing package
   LICENSE, COPYING, `license-mit`, complete README notices, and relevant NOTICE material under
   `/app/node_modules/.pnpm`; the supplemental document does not replace those files.
-- Keep `/usr/local/LICENSE` and the npm/Corepack license material supplied by the Node image.
-  Preserve Debian `/usr/share/doc/*/copyright`. Node and Debian license material stays in the base
-  image; do not duplicate it into WEFT's npm license document or strip it from the image.
+- Keep `/usr/local/LICENSE`, the base image's Debian `/usr/share/doc/*/copyright`, and the
+  upstream npm, Corepack and Yarn license files in `/usr/local/share/licenses`. The runtime
+  preserves those three files when it removes the package manager executables and their code.
 
 Inspect file contents and ownership inside the final image, and confirm the expected runtime
 artifacts and non-root command:

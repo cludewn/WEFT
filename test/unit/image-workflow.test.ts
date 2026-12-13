@@ -140,14 +140,37 @@ esac
 });
 
 describe("offline image verification", () => {
-  function check(options: { missing?: string; invalid?: string; user?: string } = {}) {
+  function check(
+    options: {
+      missing?: string;
+      invalid?: string;
+      user?: string;
+      npmLink?: boolean;
+      noLicense?: boolean;
+    } = {},
+  ) {
     const { directory, bin, path } = fixture();
-    mkdirSync(join(directory, "dist"));
-    writeFileSync(join(directory, "package.json"), '{"type":"module"}');
+    const app = join(directory, "app");
+    const local = join(directory, "usr/local");
+    const licenses = join(local, "share/licenses");
+    mkdirSync(join(app, "dist"), { recursive: true });
+    mkdirSync(licenses, { recursive: true });
+    mkdirSync(join(directory, "opt"));
+    writeFileSync(join(app, "package.json"), '{"type":"module"}');
+    writeFileSync(join(app, "LICENSE"), "fixture");
+    if (!options.noLicense) writeFileSync(join(app, "THIRD_PARTY_LICENSES.md"), "fixture");
+    writeFileSync(join(local, "LICENSE"), "fixture");
+    for (const file of ["npm-LICENSE", "corepack-LICENSE.md", "yarn-LICENSE"]) {
+      writeFileSync(join(licenses, file), "fixture");
+    }
+    if (options.npmLink) {
+      mkdirSync(join(local, "bin"));
+      symlinkSync("../lib/node_modules/npm/bin/npm-cli.js", join(local, "bin/npm"));
+    }
     for (const entry of ["index.js", "migrate.js", "deploy-commands.js"]) {
       if (entry === options.missing) continue;
       writeFileSync(
-        join(directory, "dist", entry),
+        join(app, "dist", entry),
         entry === options.invalid ? "invalid syntax {" : 'throw new Error("must never execute");',
       );
     }
@@ -172,6 +195,7 @@ if [[ "$*" == 'image inspect weft:fixture' ]]; then
   cat image.json
 elif [[ "$1" == run ]]; then
   while [[ "$1" != --input-type=module ]]; do shift; done
+  cd app
   exec node "$@"
 else
   exit 2
@@ -192,11 +216,19 @@ fi
   it("parses all entrypoints without importing or running them", () => {
     const result = check();
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("all three runtime entrypoints verified");
+    expect(result.stdout).toContain("runtime entrypoints, package manager removal, and licenses");
   });
 
   it.each(["index.js", "migrate.js", "deploy-commands.js"])("rejects missing %s", (missing) => {
     expect(check({ missing }).status).not.toBe(0);
+  });
+
+  it("rejects a dangling npm executable link", () => {
+    expect(check({ npmLink: true }).status).not.toBe(0);
+  });
+
+  it("rejects missing license material", () => {
+    expect(check({ noLicense: true }).status).not.toBe(0);
   });
 
   it("rejects invalid compiled JavaScript", () => {
@@ -462,6 +494,67 @@ docker push "ghcr.io/cludewn/weft:$IMAGE_TAG"
   );
 });
 
+describe("release artifact preflight", () => {
+  const gate = publication
+    .split("      - name: Validate the artifact ID and verification attempt\n")[1]!
+    .split("\n      - name: ")[0]!
+    .split("        run: |\n")[1]!
+    .replace(/^ {10}/gm, "");
+
+  function check(artifactId: string, verifiedAttempt = "2", runAttempt = "2") {
+    const { directory, path } = fixture();
+    const output = join(directory, "output");
+    writeFileSync(output, "");
+    const result = spawnSync(
+      "bash",
+      ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", gate],
+      {
+        cwd: directory,
+        encoding: "utf8",
+        env: {
+          PATH: path,
+          GITHUB_OUTPUT: output,
+          ARTIFACT_ID: artifactId,
+          VERIFIED_ATTEMPT: verifiedAttempt,
+          GITHUB_RUN_ATTEMPT: runAttempt,
+        },
+      },
+    );
+    expect(result.error).toBeUndefined();
+    return { result, output: readFileSync(output, "utf8") };
+  }
+
+  it.each(["1", "42", "9007199254740991"])("passes through a valid ID %s", (id) => {
+    const { result, output } = check(id);
+    expect(result.status, result.stderr).toBe(0);
+    expect(output).toBe(`id=${id}\n`);
+  });
+
+  it.each(["", " ", "0", "-7", "+7", "01", "7.5", "1e3", "1,2", "21\n", "9007199254740992"])(
+    "stops before emitting a downloader ID for invalid input %j",
+    (id) => {
+      const { result, output } = check(id);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("positive, safely representable integer");
+      expect(output).toBe("");
+    },
+  );
+
+  it.each([
+    ["1", "2"],
+    ["", "2"],
+    ["", ""],
+  ])(
+    "rejects a verification from attempt %j in publication attempt %j",
+    (verifiedAttempt, runAttempt) => {
+      const { result, output } = check("42", verifiedAttempt, runAttempt);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Rerun all jobs");
+      expect(output).toBe("");
+    },
+  );
+});
+
 describe("container workflow publication boundary", () => {
   it("triggers only for PRs and published releases, with release guards on both jobs", () => {
     expect(workflow).toContain("pull_request:\n    branches: [main]");
@@ -482,6 +575,12 @@ describe("container workflow publication boundary", () => {
     expect(verification).toContain("permissions:\n  contents: read");
     expect(verification).not.toMatch(/packages:|docker login|docker push|secrets\./);
     expect(publication).toContain("permissions:\n      packages: write");
+    expect(publication).toContain("environment: ghcr-release");
+    expect(verification).not.toContain("environment: ghcr-release");
+    expect(publication).toContain("REVIEW_GATE: ${{ vars.WEFT_GHCR_REVIEW_GATE }}");
+    expect(publication.indexOf("Require the configured release environment")).toBeLessThan(
+      publication.indexOf("Validate the artifact ID and verification attempt"),
+    );
     expect(publication).not.toMatch(/actions\/checkout|docker (build|run)|pnpm|bash scripts\//);
     expect(publication).toContain("secrets.GITHUB_TOKEN");
     expect(publication).toContain('--username "$GITHUB_ACTOR" --password-stdin');
@@ -507,7 +606,19 @@ describe("container workflow publication boundary", () => {
     for (let i = 1; i < gates.length; i++) {
       expect(verification.indexOf(gates[i - 1]!)).toBeLessThan(verification.indexOf(gates[i]!));
     }
-    expect(publication).toContain("artifact-ids: ${{ needs.verify.outputs.artifact-id }}");
+    expect(verification).toContain("archive: true");
+    expect(verification).toContain("Record the release image for security review");
+    expect(verification).toContain("attempt: ${{ steps.archive.outputs.attempt }}");
+    expect(publication).toContain("ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}");
+    expect(publication).toContain("VERIFIED_ATTEMPT: ${{ needs.verify.outputs.attempt }}");
+    expect(publication).toContain("artifact-ids: ${{ steps.artifact.outputs.id }}");
+    expect(publication.indexOf("Validate the artifact ID and verification attempt")).toBeLessThan(
+      publication.indexOf("actions/download-artifact@"),
+    );
+    expect(publication).toContain('test "$SOURCE_SHA" = "$GITHUB_SHA"');
+    expect(publication).toContain("org.opencontainers.image.licenses");
+    expect(publication).toContain("digest-mismatch: error");
+    expect(publication).not.toMatch(/\n {10}(github-token|repository|run-id|skip-decompress):/);
     expect(publication).toContain("sha256sum --check --status");
     expect(publication).toContain('test "$IMAGE_TAG" != v0.9.0');
     expect(publication).toContain(
