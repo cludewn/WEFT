@@ -2,9 +2,9 @@
 
 ## Supported versions
 
-WEFT is in active development and does not currently provide stable releases or long-term support.
-We accept vulnerability reports concerning the current development branch (`main`) and the latest
-publicly released development version, when one exists. Accepting reports for a release does not
+WEFT does not guarantee API stability or long-term support.
+We accept vulnerability reports concerning the `main` branch and the latest
+public release, when one exists. Accepting reports for a release does not
 guarantee security fixes, backports, or ongoing security support.
 
 ## Reporting a vulnerability
@@ -41,7 +41,7 @@ The maintainer will review and investigate reports privately and coordinate with
 fixes and public disclosure as appropriate. Please keep vulnerability details private while that
 coordination is in progress.
 
-As a project in development, WEFT does not guarantee response or resolution deadlines, a security
+WEFT does not guarantee response or resolution deadlines, a security
 support period, or rewards for reports.
 
 ## Ordinary bugs
