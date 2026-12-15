@@ -723,7 +723,7 @@ The exact test-database mechanism must be selected during project-foundation imp
 
 ## Source builds with Compose
 
-Follow the [host prerequisites](wiki/Installation-and-Setup.md#prerequisites) for source builds as well as prebuilt images. The standard Linux host uses Docker Engine 28.0.0 or newer, Docker Compose 2.24.4 or newer, and Bash 4.4 or newer. Compose binds the PostgreSQL port to `127.0.0.1`. Older Engine versions require separate network isolation because other hosts on the same L2 network may be able to reach that port.
+Follow the [host prerequisites](wiki/Installation-and-Setup.md#prerequisites) for source builds as well as prebuilt images. The standard Linux host uses Docker Engine 28.3.3 or newer with the security fixes applicable to the environment, Docker Compose 2.24.4 or newer, and Bash 4.4 or newer. Compose binds the PostgreSQL port to `127.0.0.1`. If you use an Engine below the minimum, follow the [network isolation checks](wiki/Installation-and-Setup.md#verify-network-isolation) before deployment.
 
 The default `compose.yaml` uses the release's prebuilt GHCR image. When starting from a source checkout, explicitly layer `compose.build.yaml` over the base file. The overlay resets `app.image` after the base file interpolates `WEFT_IMAGE`, so even a configured GHCR tag or digest does not become the local build tag. Compose uses its generated project-local app image. The `never` pull policy applies to the app service. A build can still obtain Dockerfile base images and package dependencies.
 

@@ -59,11 +59,16 @@ absent and that the retained license files are readable. It overrides the entryp
 networking, and never imports or executes those files. It needs no Discord or database credentials. This is an artifact smoke check,
 not proof of application startup, dependency resolution, migration success, or Discord registration.
 
-Only a successful release verification uploads an image archive. While the publisher waits,
-signed-in GitHub users with read access to this public repository can download the artifact
-until it expires. The `ghcr-release` Environment gates the `packages: write` job that pushes to
-GHCR. Artifact downloads follow the repository's read permissions independently of that approval,
-so the approval provides no artifact confidentiality.
+On a release run, `verify` uploads the image archive after the required checks, including the
+offline image probe, pass and the archive is prepared. The upload has a one-day retention period.
+For example, if writing the security review summary fails after upload, the publisher never starts
+and the artifact can remain downloadable until it expires.
+
+Signed-in GitHub users with read access to this public repository can download the retained
+artifact. The `publish` job requires successful completion of `verify` and waits for `ghcr-release`
+Environment approval before it can push to GHCR with `packages: write`. Artifact downloads follow
+the repository's read permissions independently of that approval, so the approval provides no
+artifact confidentiality.
 [GitHub's workflow artifact download requirements](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
 and [Environment protection rules](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 describe these separate controls.

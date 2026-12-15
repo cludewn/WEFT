@@ -436,13 +436,18 @@ whether pnpm's own advisories are fixed.
 For the default Compose bridge network, the PostgreSQL port mapping binds to `127.0.0.1` on the
 host. [Docker's port publishing guidance](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)
 documents that on Engine versions older than 28.0.0 another host on the same L2 network may reach
-a port published to localhost. The standard installation now requires Engine 28.0.0 or newer,
-Compose 2.24.4 or newer and Bash 4.4 or newer. Operators using an older Engine must provide and
-verify separate network isolation from untrusted hosts. The port binding and deployment script
-are unchanged.
+a port published to localhost. Separately, [GHSA-x4rx-4gw3-53p4](https://github.com/moby/moby/security/advisories/GHSA-x4rx-4gw3-53p4)
+affects 28.2.0 through 28.3.2 when `firewalld` reloads. A remote host with a route to the Docker
+bridge may then reach a loopback-published port. Engine 28.3.3 includes the fix for this advisory.
+The standard installation uses Engine 28.3.3 or newer with the security fixes applicable to the
+environment, Compose 2.24.4 or newer and Bash 4.4 or newer. Operators below the Engine minimum must
+provide separate network isolation and [verify it with a temporary listener](wiki/Installation-and-Setup.md#verify-network-isolation)
+under equivalent network and firewall conditions, including relevant firewall reloads. The port
+binding and deployment script are unchanged.
 
-The release verification job uploads the image archive before the publisher waits for
-`ghcr-release` approval. [GitHub's artifact access rules](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+The `verify` job uploads the release image archive after the image checks pass and the archive is
+prepared. The artifact can remain available during its one-day retention period if a later step
+fails and the publisher never starts. [GitHub's artifact access rules](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
 allow signed-in users with repository read access to download a retained artifact from the public
 repository. The [Environment protection rules](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 gate the job that pushes to GHCR. That approval provides no confidentiality for the uploaded archive.
@@ -483,10 +488,10 @@ production dependencies, Drizzle ORM's PostgreSQL integration, and its migrator.
 stage's `pnpm list --prod --depth Infinity --json` and `pnpm licenses list --prod --json` also ran
 successfully offline.
 
-Initial setup attempts failed because Corepack rejected explicit use of the candidate in the
-still-pinned baseline checkout, the temporary daemon lacked an iptables extension path, and the
-namespace commands started outside the source directory. The normal version check and all
-affected validation commands passed after correcting the pin and test environment.
+Initial setup attempts failed because pnpm 11.29.1, invoked explicitly through Corepack, refused
+to run in the baseline checkout pinned to 11.20.0. The temporary daemon also lacked an iptables
+extension path, and the namespace commands started outside the source directory. The normal version
+check and all affected validation commands passed after correcting the pin and test environment.
 
 ### Remaining release verification
 

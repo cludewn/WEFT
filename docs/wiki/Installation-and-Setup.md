@@ -10,11 +10,32 @@ Published images currently target `linux/amd64`. On ARM64 or another architectur
 
 ## Prepare the host and deployment
 
-Use Linux with Bash 4.4 or newer, Docker Engine 28.0.0 or newer, and Docker Compose 2.24.4 or newer. The script uses util-linux `flock`, GNU coreutils (`cat`, `chmod`, `date`, `dirname`, `mkdir`, `mktemp`, `mv`, `rm`, `sha256sum`, `sleep`), `grep` and `sed`. The download example uses `curl`. Use the Docker context for the intended local Linux host.
-
-The supplied Compose file binds PostgreSQL to `127.0.0.1`. On Docker Engine versions older than 28.0.0, other hosts on the same L2 network may be able to reach that port. If you use an older Engine, isolate the deployment from untrusted hosts and verify that they cannot reach the published PostgreSQL port before deployment. See [Docker's port publishing documentation](https://docs.docker.com/engine/network/port-publishing/#publishing-ports).
+Use Linux with Bash 4.4 or newer, Docker Compose 2.24.4 or newer, and Docker Engine 28.3.3 or newer. Use an Engine release with the security fixes applicable to your environment. The script uses util-linux `flock`, GNU coreutils (`cat`, `chmod`, `date`, `dirname`, `mkdir`, `mktemp`, `mv`, `rm`, `sha256sum`, `sleep`), `grep` and `sed`. The download example uses `curl`. Use the Docker context for the intended local Linux host.
 
 One active WEFT instance can serve multiple Discord servers. It stores settings separately for each server.
+
+<a id="verify-network-isolation"></a>
+
+### Verify network isolation on an Engine below the minimum
+
+The supplied Compose file binds PostgreSQL to `127.0.0.1`. On Docker Engine versions older than 28.0.0, hosts on the same L2 network may be able to reach a port published to localhost. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)
+
+A separate vulnerability affects 28.2.0 through 28.3.2. After `firewalld` reloads, a remote host with a route to the Docker bridge may reach a loopback-published port. Version 28.3.3 fixes this vulnerability. [Moby security advisory](https://github.com/moby/moby/security/advisories/GHSA-x4rx-4gw3-53p4)
+
+If you use an Engine below the minimum, isolate the deployment from untrusted networks. Before deploying, verify that isolation in a disposable test environment:
+
+1. Match the deployment's Docker network, routing and firewall conditions. Start a temporary TCP listener that returns a test response on container port `5432`, using the same loopback bind and host port as the deployment. Use only test data, with no real PostgreSQL instance or credentials.
+2. From the Docker host, connect to `127.0.0.1` on the published host port and confirm that the listener returns the test response. Keep the listener running for the remote checks.
+3. From hosts on representative untrusted networks, including the same L2 segment where applicable, check each destination separately:
+   - The Docker host's address on that network and the published host port.
+   - The test container's IP address and container port `5432` over each applicable direct route to the Docker bridge.
+
+   Confirm that the test setup covers every applicable path and that routing on the test hosts matches the deployment topology. Each applicable remote connection attempt must fail. A stopped listener, a missing test path or incorrect routing on a test host makes the result inconclusive.
+
+   On Docker Engine versions older than 28.0.0, separately verify from the deployment's network configuration that the Docker host shares no L2 segment with untrusted hosts. If you cannot confirm L2 separation, upgrade to a security-patched Docker Engine release that meets the [host prerequisites](#prerequisites) before deploying.
+
+4. After relevant firewall reloads, including `firewalld` where used, confirm the local test response again and repeat the isolation check on each applicable remote path. If you cannot confirm isolation, upgrade to a security-patched Docker Engine release that meets the [host prerequisites](#prerequisites) before deploying.
+5. Remove the listener, test container and any temporary network resources after testing. Results apply to the conditions tested. Recheck isolation when the Engine, network or firewall configuration changes.
 
 ## Create and install the Discord application
 
@@ -140,6 +161,6 @@ Compose sets the app container’s `DATABASE_HOST` to `postgres` and `DATABASE_P
 regardless of those two values in `.env`. For commands connecting from the host, use `127.0.0.1`
 and the host port selected by `DATABASE_PORT` (5432 by default). If you run WEFT directly on the host,
 supply all required runtime variables from the table; the Compose overrides do not apply.
-Compose binds PostgreSQL's published port to `127.0.0.1` on the host. See the [host prerequisites](#prerequisites)
-for network isolation on older Docker Engine versions. Data is stored in the named `postgres-data`
+Compose binds PostgreSQL's published port to `127.0.0.1` on the host. See the [network isolation checks](#verify-network-isolation)
+for Docker Engine versions below the minimum. Data is stored in the named `postgres-data`
 volume. The app health port is not published. The database role also needs permission to create the scheduler’s internal schema in that database.

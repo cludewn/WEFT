@@ -34,9 +34,9 @@ Bot名義で投稿したメッセージを、権限を持つ複数の管理者�
 
 ## 導入
 
-LinuxホストにDocker Engine 28.0.0以降、Docker Compose 2.24.4以降、Bash 4.4以降を用意し、WEFTを1台稼働させます。
+Linuxホストにセキュリティ修正が適用されたDocker Engine 28.3.3以降を用意し、WEFTを1台稼働させます。Docker Compose 2.24.4以降とBash 4.4以降を使用してください。
 
-同梱のComposeファイルはPostgreSQLを`127.0.0.1`にバインドします。旧バージョンのDocker Engineでは、同じL2ネットワーク上の別ホストから公開ポートに到達できる場合があります。旧バージョンを使う場合は、導入前に信頼できないホストからネットワークを隔離し、到達できないことを確認してください。[Dockerのポート公開ドキュメント](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)を参照してください。
+同梱のComposeファイルはPostgreSQLを`127.0.0.1`にバインドします。最低バージョンを満たさないEngineを使う場合は、導入前に[別途ネットワークを隔離し、検証](https://github.com/cludewn/WEFT/wiki/Installation-and-Setup-ja#verify-network-isolation)してください。
 
 公開イメージは現在 `linux/amd64` 向けです。ARM64 などでは[ソースビルド手順](docs/development.md#source-builds-with-compose)を参照してください。
 
