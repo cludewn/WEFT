@@ -723,7 +723,9 @@ The exact test-database mechanism must be selected during project-foundation imp
 
 ## Source builds with Compose
 
-The default `compose.yaml` uses the release's prebuilt GHCR image. When starting from a source checkout, use Compose 2.24.4 or newer and explicitly layer `compose.build.yaml` over the base file. The overlay resets `app.image` after the base file interpolates `WEFT_IMAGE`, so even a configured GHCR tag or digest does not become the local build tag. Compose uses its generated project-local app image. The `never` pull policy applies to the app service. A build can still obtain Dockerfile base images and package dependencies.
+Follow the [host prerequisites](wiki/Installation-and-Setup.md#prerequisites) for source builds as well as prebuilt images. The standard Linux host uses Docker Engine 28.3.3 or newer with the security fixes applicable to the environment, Docker Compose 2.24.4 or newer, and Bash 4.4 or newer. Compose binds the PostgreSQL port to `127.0.0.1`. If you use an Engine below the minimum, follow the [network isolation checks](wiki/Installation-and-Setup.md#verify-network-isolation) before deployment.
+
+The default `compose.yaml` uses the release's prebuilt GHCR image. When starting from a source checkout, explicitly layer `compose.build.yaml` over the base file. The overlay resets `app.image` after the base file interpolates `WEFT_IMAGE`, so even a configured GHCR tag or digest does not become the local build tag. Compose uses its generated project-local app image. The `never` pull policy applies to the app service. A build can still obtain Dockerfile base images and package dependencies.
 
 Prepare a private, disposable settings file for development or a restore drill. Use the same project name, env file and both Compose files throughout. Build once, start only PostgreSQL, and run the production migration entrypoint:
 
@@ -1125,11 +1127,11 @@ docker run --rm --entrypoint corepack weft:dependency-review-build pnpm list --p
 docker run --rm --entrypoint corepack weft:dependency-review-build pnpm licenses list --prod --json
 ```
 
-The build stage has Corepack enabled and retains the lockfile; these commands were verified with
-the pinned pnpm 11.20.0. Use the build stage for package-manager inspection, then cross-check
-against the final image's physical package directories. Do not add development tools to the
-runtime image to perform the review. Source-checkout command deployment uses development tooling;
-the compiled migration runner uses production dependencies.
+The build stage has Corepack enabled and retains the lockfile. Use it to inspect packages with
+the pnpm version pinned in `package.json`, then cross-check against the final image's physical
+package directories. Do not add development tools to the runtime image to perform the review.
+Source-checkout command deployment uses development tooling; the compiled migration runner uses
+production dependencies.
 
 The following final-image inspection lists each physically installed package and its root license
 material candidates. A README is only sufficient when it contains the required complete notice;
