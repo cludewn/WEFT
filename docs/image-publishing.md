@@ -22,6 +22,10 @@ Before publishing a GitHub Release:
 - Merge and review the workflow, including the independent CodeRabbit PR review required by
   Issue #163. Require passing repository CI, including PostgreSQL integration tests.
 - Verify the [release Environment settings](#configure-the-release-environment).
+- Review the release commit's Dockerfile `COPY` sources, build context and `.dockerignore`, build
+  arguments and other workflow inputs. Check that no credentials, private settings, or other
+  sensitive material can enter any layer or the uploaded image archive. Do this before publishing
+  the GitHub Release, which triggers the artifact upload.
 - Ensure the release commit includes the workflow and is already reachable from `main`.
 - Use a `vX.Y.Z` tag with no leading zeroes, pre-release suffix, or build metadata. It must exactly
   equal `v` plus that commit's `package.json` version. The event SHA, checked-out commit, and resolved
@@ -55,8 +59,16 @@ absent and that the retained license files are readable. It overrides the entryp
 networking, and never imports or executes those files. It needs no Discord or database credentials. This is an artifact smoke check,
 not proof of application startup, dependency resolution, migration success, or Discord registration.
 
-Only a successful release verification uploads an image archive. The separate publisher with
-`packages: write` waits for Environment approval. After approval, it requires a positive
+Only a successful release verification uploads an image archive. While the publisher waits,
+signed-in GitHub users with read access to this public repository can download the artifact
+until it expires. The `ghcr-release` Environment gates the `packages: write` job that pushes to
+GHCR. Artifact downloads follow the repository's read permissions independently of that approval,
+so the approval provides no artifact confidentiality.
+[GitHub's workflow artifact download requirements](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+and [Environment protection rules](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+describe these separate controls.
+
+After approval, the publisher requires a positive
 artifact ID in the downloader's safe integer range and a verification result from the current
 run attempt. It downloads that exact same-run artifact ID. The download fails on a mismatch when
 the artifact service supplies a digest. Before authentication, publishing always checks the tar

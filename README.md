@@ -34,7 +34,9 @@ For feature guides, commands, configuration, updates, backup, and recovery, see 
 
 ## Getting started
 
-Use one WEFT instance on a Linux host with Docker Engine and Compose 2.24.4 or newer.
+Use one WEFT instance on a Linux host with Docker Engine 28.0.0 or newer, Docker Compose 2.24.4 or newer, and Bash 4.4 or newer.
+
+The supplied Compose file binds PostgreSQL to `127.0.0.1`. On older Docker Engine versions, other hosts on the same L2 network may be able to reach the published port. If you use an older Engine, arrange and verify network isolation from untrusted hosts before deployment. See [Docker's port publishing documentation](https://docs.docker.com/engine/network/port-publishing/#publishing-ports).
 
 Published images currently target `linux/amd64`. On ARM64 or another architecture, see [building from source](docs/development.md#source-builds-with-compose).
 

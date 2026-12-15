@@ -10,7 +10,9 @@ Published images currently target `linux/amd64`. On ARM64 or another architectur
 
 ## Prepare the host and deployment
 
-Use Linux with Bash 4.4 or newer, Docker Engine, and Docker Compose 2.24.4 or newer. The script uses util-linux `flock`, GNU coreutils (`cat`, `chmod`, `date`, `dirname`, `mkdir`, `mktemp`, `mv`, `rm`, `sha256sum`, `sleep`), `grep` and `sed`. The download example uses `curl`. Use the Docker context for the intended local Linux host.
+Use Linux with Bash 4.4 or newer, Docker Engine 28.0.0 or newer, and Docker Compose 2.24.4 or newer. The script uses util-linux `flock`, GNU coreutils (`cat`, `chmod`, `date`, `dirname`, `mkdir`, `mktemp`, `mv`, `rm`, `sha256sum`, `sleep`), `grep` and `sed`. The download example uses `curl`. Use the Docker context for the intended local Linux host.
+
+The supplied Compose file binds PostgreSQL to `127.0.0.1`. On Docker Engine versions older than 28.0.0, other hosts on the same L2 network may be able to reach that port. If you use an older Engine, isolate the deployment from untrusted hosts and verify that they cannot reach the published PostgreSQL port before deployment. See [Docker's port publishing documentation](https://docs.docker.com/engine/network/port-publishing/#publishing-ports).
 
 One active WEFT instance can serve multiple Discord servers. It stores settings separately for each server.
 
@@ -138,5 +140,6 @@ Compose sets the app container’s `DATABASE_HOST` to `postgres` and `DATABASE_P
 regardless of those two values in `.env`. For commands connecting from the host, use `127.0.0.1`
 and the host port selected by `DATABASE_PORT` (5432 by default). If you run WEFT directly on the host,
 supply all required runtime variables from the table; the Compose overrides do not apply.
-PostgreSQL’s port is published only on 127.0.0.1, and data is stored in the named `postgres-data`
+Compose binds PostgreSQL's published port to `127.0.0.1` on the host. See the [host prerequisites](#prerequisites)
+for network isolation on older Docker Engine versions. Data is stored in the named `postgres-data`
 volume. The app health port is not published. The database role also needs permission to create the scheduler’s internal schema in that database.

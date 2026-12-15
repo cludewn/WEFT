@@ -384,3 +384,115 @@ before approving the waiting publish job. A new attempt or rebuild requires a fr
 Once an authorized publication exists, pull the immutable GHCR digest and compare the config and
 labels against the approved release evidence. The historical image in this record has a local
 export identity and cannot substantiate a later approval.
+
+## Additional release-readiness assessment (Issue #172)
+
+Assessed on 2026-12-15 against base commit `0d3ccfc87982eef2af67ad8d10961ad37d98d725`
+and the Issue #172 working-tree changes described below.
+
+### Build-time pnpm
+
+WEFT selected pnpm 11.29.1 to replace 11.20.0. The [pnpm registry](https://registry.npmjs.org/-/package/pnpm/dist-tags)
+listed 11.29.1 as the stable 11.x release at assessment time. Its [package metadata](https://registry.npmjs.org/pnpm/11.29.1)
+requires Node.js 22.13 or newer, which includes WEFT's Node.js 24. CI and the Docker build use
+[Corepack](https://github.com/nodejs/corepack) to run the npm-distributed pnpm on Node.js 24.
+The production image runs the built application and omits package managers.
+
+The [upstream advisories](https://github.com/pnpm/pnpm/security/advisories) and
+[GitHub's npm advisory entries for pnpm](https://github.com/advisories?query=ecosystem%3Anpm+affects%3Apnpm)
+establish the build-time exposure:
+
+| Upstream advisory                                                                                         | Affected 11.x versions | First 11.x fix | Applicability to WEFT                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------- | ---------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [GHSA-vhr2-359g-qgjm](https://github.com/pnpm/pnpm/security/advisories/GHSA-vhr2-359g-qgjm)               | `>=11.5.3 <11.28.5`    | 11.28.5        | A tampered lockfile can bypass registry tarball URL verification and run a dependency script during install. WEFT permits esbuild build scripts and installs in CI and Docker. The evaluated lockfile uses registry packages with integrity hashes and has no `variations` resolutions. |
+| [GHSA-8phr-vrxr-cgqc](https://github.com/pnpm/pnpm/security/advisories/GHSA-8phr-vrxr-cgqc)               | `<11.28.1`             | 11.28.1        | Installing a malicious compressed package archive can exhaust memory on a developer machine or builder. The prerequisite is fetching and unpacking such an archive.                                                                                                                     |
+| [GHSA-xwqh-w7q3-hm98](https://github.com/pnpm/pnpm/security/advisories/GHSA-xwqh-w7q3-hm98)               | `>=11.0.9 <11.28.5`    | 11.28.5        | A malicious Git dependency can cause files from outside its clone to be imported during installation. WEFT's evaluated dependency graph contains no Git dependencies.                                                                                                                   |
+| [GHSA-w8f5-6m3h-r453](https://github.com/pnpm/pnpm/security/advisories/GHSA-w8f5-6m3h-r453) (`@pnpm/exe`) | `>=11.0.0 <11.28.8`    | 11.28.8        | The affected standalone binary embeds a Node.js version that still trusts compromised TLS intermediates. WEFT uses Corepack with the host's Node.js 24 runtime.                                                                                                                         |
+
+The earlier install and config findings [GHSA-c59q-g84q-2gj5](https://github.com/pnpm/pnpm/security/advisories/GHSA-c59q-g84q-2gj5),
+[GHSA-vq4v-j7r6-jq4m](https://github.com/pnpm/pnpm/security/advisories/GHSA-vq4v-j7r6-jq4m), and
+[GHSA-vx52-2968-3vc6](https://github.com/pnpm/pnpm/security/advisories/GHSA-vx52-2968-3vc6)
+were already fixed by 11.11.0. The upstream v12 advisory ranges were outside WEFT's major version.
+
+[11.28.5](https://github.com/pnpm/pnpm/releases/tag/v11.28.5) verifies the tarball URLs inside
+variation resolutions. [11.28.7](https://github.com/pnpm/pnpm/releases/tag/v11.28.7) rejects registry
+metadata naming a different package, which could let it bypass the requested package's build rules.
+[11.28.9](https://github.com/pnpm/pnpm/releases/tag/v11.28.9) fixes a registry-response denial of
+service in its bundled Undici. [11.28.13](https://github.com/pnpm/pnpm/releases/tag/v11.28.13)
+rechecks lockfile policies when the registry changes.
+
+WEFT retains the [pnpm 11 defaults](https://pnpm.io/blog/releases/11.0#security--build-defaults),
+including a one-day `minimumReleaseAge` and `blockExoticSubdeps` enabled. [11.29.0](https://github.com/pnpm/pnpm/releases/tag/v11.29.0)
+extends `blockExoticSubdeps` enforcement to frozen lockfile entries and restricts registry credential
+forwarding and global commands' use of repository config. [11.29.1](https://github.com/pnpm/pnpm/releases/tag/v11.29.1)
+adds dependency security updates, hardened tar parsing and `node_modules` symlink handling, and
+build script ordering that waits for dependency builds. The v9.0 lockfile passed supply-chain
+verification and frozen installation without a format change. The esbuild build allowlist and
+override remain in place. `pnpm audit` evaluates the project dependency graph and cannot establish
+whether pnpm's own advisories are fixed.
+
+### Docker Engine and artifact visibility
+
+For the default Compose bridge network, the PostgreSQL port mapping binds to `127.0.0.1` on the
+host. [Docker's port publishing guidance](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)
+documents that on Engine versions older than 28.0.0 another host on the same L2 network may reach
+a port published to localhost. The standard installation now requires Engine 28.0.0 or newer,
+Compose 2.24.4 or newer and Bash 4.4 or newer. Operators using an older Engine must provide and
+verify separate network isolation from untrusted hosts. The port binding and deployment script
+are unchanged.
+
+The release verification job uploads the image archive before the publisher waits for
+`ghcr-release` approval. [GitHub's artifact access rules](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+allow signed-in users with repository read access to download a retained artifact from the public
+repository. The [Environment protection rules](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+gate the job that pushes to GHCR. That approval provides no confidentiality for the uploaded archive.
+Before publishing the GitHub Release, review Docker's copy sources and build inputs, including the
+context and ignore rules, for any path that could put credentials or sensitive material in the
+image layers or archive. The same-run artifact and digest checks and registry tag protections remain
+in the published workflow.
+
+### Local verification
+
+Node.js 24.24.0 and Corepack 0.37.0 selected pnpm 11.29.1 from `package.json`. A CI-mode
+`corepack pnpm install --frozen-lockfile` passed with an empty temporary store. The manifest
+comparison against the base found only the `packageManager` change. The dependency declarations,
+override, and resolved dependency graph are identical. The lockfile compared byte-for-byte with
+the base and its checksum stayed identical after installation.
+
+`pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm db:check` and
+`pnpm wiki:check` passed. The unit run passed 3,032 tests across 82 files. `bash -n deploy.sh`,
+`bash scripts/check-compose-release.sh`, `bash test/deployment/mock.sh`, and `git diff --check`
+also passed.
+
+`pnpm test:integration` passed 709 tests across 41 files against disposable PostgreSQL 18.7.
+On a disposable Docker Engine 28.5.2 with Compose 2.40.3, the `runtime` and `build` targets built
+successfully and the build stage reported pnpm 11.29.1 through Corepack. `bash scripts/verify-image.sh`
+passed with networking disabled. It verified the license files and checked the application,
+migration, and command registration entrypoints. The runtime ran as UID 1000 in the offline
+inspection. `bash test/deployment/docker.sh weft-172:runtime` passed the existing Compose and
+deployment tests with disposable PostgreSQL, a local registry, and Discord fixtures. Those tests
+included the synthetic v0.9.0 fixture.
+
+The offline comparison of the rebuilt base and candidate images found the same seven direct
+production dependencies, the same versions for all 70 package instances retained in the
+candidate, and identical hashes for 66 package license files and six top-level and base-image
+license files. The candidate's `pnpm prune --prod` omitted only `@types/pg@8.20.4` and its bundled
+license. It is a development dependency and an optional type peer of Drizzle ORM. The build
+still installs it from the unchanged lockfile. An offline import check passed for all direct
+production dependencies, Drizzle ORM's PostgreSQL integration, and its migrator. The build
+stage's `pnpm list --prod --depth Infinity --json` and `pnpm licenses list --prod --json` also ran
+successfully offline.
+
+Initial setup attempts failed because Corepack rejected explicit use of the candidate in the
+still-pinned baseline checkout, the temporary daemon lacked an iptables extension path, and the
+namespace commands started outside the source directory. The normal version check and all
+affected validation commands passed after correcting the pin and test environment.
+
+### Remaining release verification
+
+Review the exact Release artifact and scan it with a current vulnerability database before
+approving GHCR publication. Repeat the review for any rebuilt artifact. Verify the actual published
+digest and the real legacy migration during the authorized release process. These local checks use
+test data and Discord fixtures. They do not change the hosted Environment or exercise publication.
+GitHub-hosted CI against the Issue #172 changes requires a repository ref containing them and remains
+pending.

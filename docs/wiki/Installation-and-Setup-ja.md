@@ -10,7 +10,9 @@ Discordアプリの準備からWEFTの起動までを説明します。セルフ
 
 ## 稼働環境を用意する
 
-Linux上でBash 4.4以降、Docker Engine、Docker Compose 2.24.4以降を使用します。スクリプトはutil-linuxの`flock`、GNU coreutilsの`cat`、`chmod`、`date`、`dirname`、`mkdir`、`mktemp`、`mv`、`rm`、`sha256sum`、`sleep`と、`grep`、`sed`を使用します。取得例には`curl`が必要です。導入先のローカルLinuxホストを指すDockerコンテキストを使ってください。
+Linux上でBash 4.4以降、Docker Engine 28.0.0以降、Docker Compose 2.24.4以降を使用します。スクリプトはutil-linuxの`flock`、GNU coreutilsの`cat`、`chmod`、`date`、`dirname`、`mkdir`、`mktemp`、`mv`、`rm`、`sha256sum`、`sleep`と、`grep`、`sed`を使用します。取得例には`curl`が必要です。導入先のローカルLinuxホストを指すDockerコンテキストを使ってください。
+
+同梱のComposeファイルはPostgreSQLを`127.0.0.1`にバインドします。Docker Engine 28.0.0未満では、同じL2ネットワーク上の別ホストからそのポートに到達できる場合があります。旧バージョンを使う場合は、導入前に信頼できないホストからネットワークを隔離し、公開されたPostgreSQLポートに到達できないことを確認してください。[Dockerのポート公開ドキュメント](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)を参照してください。
 
 同時に稼働するWEFTは1台です。1台で複数のDiscordサーバーに対応し、設定はサーバーごとに保存します。
 
@@ -136,5 +138,5 @@ ComposeとNode.jsで共用する設定には、値を直接記述してくださ
 Composeは`.env`内の値にかかわらず、アプリコンテナの`DATABASE_HOST`を`postgres`、`DATABASE_PORT`を`5432`に設定します。
 ホストからDBへ接続するコマンドでは、`127.0.0.1`と`DATABASE_PORT`で指定したホスト側のポート（既定5432）を使います。
 WEFT自体をホストで直接実行する場合は、表にある実行時の必須変数をすべて渡してください。Composeによる上書きは適用されません。
-PostgreSQLのポートは127.0.0.1だけへ公開し、データは`postgres-data`の名前付きボリュームに保存します。
+ComposeはPostgreSQLの公開ポートをホストの`127.0.0.1`にバインドします。旧バージョンのDocker Engineで必要なネットワーク隔離は[稼働環境の要件](#prerequisites)を参照してください。データは`postgres-data`の名前付きボリュームに保存します。
 アプリのヘルスポートはホストへ公開しません。DBロールには、そのDB内でスケジューラの内部スキーマを作成できる権限も必要です。
